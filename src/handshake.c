@@ -907,11 +907,10 @@ bool handshake_util_ap_ie_matches(const struct ie_rsn_info *msg_info,
 	if (msg_info->no_pairwise != scan_info.no_pairwise)
 		return false;
 
-	if (msg_info->ptksa_replay_counter != scan_info.ptksa_replay_counter)
-		return false;
-
-	if (msg_info->gtksa_replay_counter != scan_info.gtksa_replay_counter)
-		return false;
+	/*
+	 * We don't check the replay counters since these can be different with
+	 * some AP vendors.
+	 */
 
 	if (msg_info->mfpr != scan_info.mfpr)
 		return false;
