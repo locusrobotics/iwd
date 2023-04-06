@@ -110,6 +110,8 @@ struct station {
 
 	struct netconfig *netconfig;
 
+	struct l_timeout *connect_timeout;
+
 	/* Set of frequencies to scan first when attempting a roam */
 	struct scan_freq_set *roam_freqs;
 	struct l_queue *roam_bss_list;
@@ -1518,6 +1520,35 @@ static void station_set_drop_unicast_l2_multicast(struct station *station,
 				"drop_unicast_in_l2_multicast", v);
 }
 
+static void station_connect_timeout(struct l_timeout *timeout, void *user_data)
+{
+	struct station *station = user_data;
+
+	l_timeout_remove(station->connect_timeout);
+	station->connect_timeout = NULL;
+
+	if (L_WARN_ON(station->state != STATION_STATE_CONNECTING &&
+			station->state != STATION_STATE_CONNECTING_AUTO &&
+			station->state != STATION_STATE_FT_ROAMING))
+		return;
+
+	l_error("No connection after ConnectTimeout, disconnecting");
+
+	station_disconnect(station);
+}
+
+static void station_start_connect_timeout(struct station *station)
+{
+	const struct l_settings *config = iwd_get_config();
+	unsigned int intval;
+
+	if (!l_settings_get_uint(config, "General", "ConnectTimeout", &intval))
+		return;
+
+	station->connect_timeout = l_timeout_create(intval,
+					station_connect_timeout, station, NULL);
+}
+
 static void station_signal_agent_notify(struct station *station);
 
 static void station_enter_state(struct station *station,
@@ -1573,6 +1604,8 @@ static void station_enter_state(struct station *station,
 			station_signal_agent_notify(station);
 
 		periodic_scan_stop(station);
+
+		station_start_connect_timeout(station);
 		break;
 	case STATION_STATE_CONNECTED:
 		l_dbus_object_add_interface(dbus,
@@ -1602,6 +1635,11 @@ static void station_enter_state(struct station *station,
 		if (station->connected_bss->hs20_dgaf_disable)
 			station_set_drop_unicast_l2_multicast(station, true);
 
+		if (station->connect_timeout) {
+			l_timeout_remove(station->connect_timeout);
+			station->connect_timeout = NULL;
+		}
+
 		break;
 	case STATION_STATE_DISCONNECTED:
 		periodic_scan_stop(station);
@@ -1609,11 +1647,19 @@ static void station_enter_state(struct station *station,
 		station_set_evict_nocarrier(station, true);
 		station_set_drop_neighbor_discovery(station, false);
 		station_set_drop_unicast_l2_multicast(station, false);
+
+		if (station->connect_timeout) {
+			l_timeout_remove(station->connect_timeout);
+			station->connect_timeout = NULL;
+		}
+
 		break;
 	case STATION_STATE_DISCONNECTING:
 		break;
 	case STATION_STATE_ROAMING:
 	case STATION_STATE_FT_ROAMING:
+		station_start_connect_timeout(station);
+		break;
 	case STATION_STATE_FW_ROAMING:
 		station_set_evict_nocarrier(station, false);
 		break;
@@ -4404,6 +4450,11 @@ static void station_free(struct station *station)
 					L_PTR_TO_UINT(ptr));
 
 		l_queue_destroy(station->owe_hidden_scan_ids, NULL);
+	}
+
+	if (station->connect_timeout) {
+		l_timeout_remove(station->connect_timeout);
+		station->connect_timeout = NULL;
 	}
 
 	station_roam_state_clear(station);
