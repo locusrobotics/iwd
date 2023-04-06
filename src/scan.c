@@ -55,6 +55,7 @@
 /* User configurable options */
 static double RANK_5G_FACTOR;
 static double RANK_6G_FACTOR;
+static double RANK_RSSI_FACTOR;
 static uint32_t SCAN_MAX_INTERVAL;
 static uint32_t SCAN_INIT_INTERVAL;
 
@@ -1652,6 +1653,13 @@ static void scan_bss_compute_rank(struct scan_bss *bss)
 	else if (bss->utilization <= 63)
 		rank *= RANK_LOW_UTILIZATION_FACTOR;
 
+	/*
+	 * Maps the RSSI value between -10000 and 0 to a small float between
+	 * 1 and RSSIFactor then applies that to the rank.
+	 */
+	rank *= (bss->signal_strength + 10000) *
+				(RANK_RSSI_FACTOR - 1) / 10000 + 1;
+
 	irank = rank;
 
 	if (irank > USHRT_MAX)
@@ -2370,6 +2378,10 @@ static int scan_init(void)
 	if (!l_settings_get_double(config, "Rank", "BandModifier6Ghz",
 					&RANK_6G_FACTOR))
 		RANK_6G_FACTOR = 1.0;
+
+	if (!l_settings_get_double(config, "Rank", "RSSIFactor",
+					&RANK_RSSI_FACTOR))
+		RANK_RSSI_FACTOR = 1.0;
 
 	if (!l_settings_get_uint(config, "Scan", "InitialPeriodicScanInterval",
 					&SCAN_INIT_INTERVAL))
