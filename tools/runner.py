@@ -5,6 +5,7 @@ from configparser import ConfigParser
 from collections import namedtuple
 from shutil import copy, copytree, which, rmtree
 from glob import glob
+import random
 
 import os
 import ctypes
@@ -69,7 +70,19 @@ class RunnerNamespace(Namespace):
 
 	def to_cmd(self):
 		ret = ''
-		for k, v in self.__dict__.items():
+
+		items = list(self.__dict__.items())
+
+		if self.keep_env:
+			for key in self.keep_env.split(','):
+				# Duplicate, don't overwrite
+				if hasattr(self, key):
+					print("Warning: '%s' already exists in runner" % key)
+					continue
+
+				items.append((key, os.environ[key]))
+
+		for k, v in items:
 			if v in [None, False, [], '']:
 				continue
 
@@ -123,6 +136,7 @@ class RunnerCoreArgParse(ArgumentParser):
 		self.add_argument('--testhome', help=SUPPRESS)
 		self.add_argument('--monitor-parent', help=SUPPRESS)
 		self.add_argument('--result-parent', help=SUPPRESS)
+		self.add_argument('--keep-env')
 
 		# Prevent --autotest/--unittest from being used together
 		auto_unit_group = self.add_mutually_exclusive_group()
@@ -404,6 +418,10 @@ class QemuRunner(RunnerAbstract):
 		if args.valgrind:
 			ram *= 2
 
+		mac = "02:00:00:%02x:%02x:%02x" % (random.randint(0, 255),
+					random.randint(0, 255),
+					random.randint(0, 255))
+
 		qemu_cmdline = [
 			'qemu-system-x86_64',
 			'-machine', 'type=q35,accel=kvm:tcg',
@@ -417,6 +435,7 @@ class QemuRunner(RunnerAbstract):
 			'-chardev', 'stdio,id=chardev-serial0,signal=off',
 			'-device', 'pci-serial,chardev=chardev-serial0',
 			'-device', 'virtio-rng-pci',
+			'-netdev', 'bridge,id=hn1', '-device', 'virtio-net,netdev=hn1,mac=%s' % mac,
 			'-kernel', args.kernel,
 			'-smp', '2',
 			'-append',
