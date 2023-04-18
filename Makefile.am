@@ -385,7 +385,7 @@ tools_iwd_decrypt_profile_SOURCES = tools/iwd-decrypt-profile.c \
 tools_iwd_decrypt_profile_LDADD = ${ell_ldadd}
 
 if HWSIM
-bin_PROGRAMS += tools/hwsim
+bin_PROGRAMS += tools/hwsim tools/forwarder
 
 tools_hwsim_SOURCES = tools/hwsim.c src/mpdu.h \
 					src/util.h src/util.c \
@@ -396,6 +396,18 @@ tools_hwsim_SOURCES = tools/hwsim.c src/mpdu.h \
 					src/band.h src/band.c \
 					src/crypto.h src/crypto.c
 tools_hwsim_LDADD = $(ell_ldadd)
+
+tools_forwarder_SOURCES = tools/forwarder.c src/mpdu.h \
+					src/util.h src/util.c \
+					src/nl80211cmd.h src/nl80211cmd.c \
+					src/nl80211util.h src/nl80211util.c \
+					src/storage.h src/storage.c \
+					src/common.h src/common.c \
+					src/band.h src/band.c \
+					src/crypto.h src/crypto.c \
+					src/mpdu.h src/mpdu.c \
+					src/ie.h src/ie.c
+tools_forwarder_LDADD = $(ell_ldadd)
 
 if DBUS_POLICY
 dist_dbus_data_DATA += tools/hwsim-dbus.conf
