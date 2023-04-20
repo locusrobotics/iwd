@@ -641,6 +641,27 @@ static int process_pcap(struct pcap *pcap, const struct nlmon_config *config)
 	return EXIT_SUCCESS;
 }
 
+static bool uint_from_str(const char *str, unsigned int *uint)
+{
+	unsigned long r;
+	unsigned int t;
+	char *endp;
+
+	errno = 0;
+
+	t = r = strtoul(str, &endp, 10);
+	if (*endp != '\0')
+		return false;
+
+	if (errno == ERANGE || errno == EINVAL || r != t)
+		return false;
+
+	if (uint)
+		*uint = t;
+
+	return true;
+}
+
 static void main_loop_quit(struct l_timeout *timeout, void *user_data)
 {
 	l_main_quit();
@@ -674,6 +695,8 @@ static void usage(void)
 		"\t-e, --noies                Don't show IEs except SSID\n"
 		"\t-t, --time-format <format> Time format to display. Either\n"
 						"\t\t\t\t   'delta' or 'utc'.\n"
+		"\t-W,--pcap-count            Maximum number of PCAP files\n"
+		"\t-C,--pcap-size             Maximum size (MB) of PCAP files\n"
 		"\t-h, --help                 Show help options\n");
 }
 
@@ -688,6 +711,8 @@ static const struct option main_options[] = {
 	{ "noscan",      no_argument,       NULL, 's' },
 	{ "noies",       no_argument,       NULL, 'e' },
 	{ "time-format", required_argument, NULL, 't' },
+	{ "pcap-count",  required_argument, NULL, 'W' },
+	{ "pcap-size",   required_argument, NULL, 'C' },
 	{ "version",     no_argument,       NULL, 'v' },
 	{ "help",        no_argument,       NULL, 'h' },
 	{ }
@@ -703,7 +728,7 @@ int main(int argc, char *argv[])
 	for (;;) {
 		int opt;
 
-		opt = getopt_long(argc, argv, "r:w:a:i:t:nvhyse",
+		opt = getopt_long(argc, argv, "r:w:a:i:t:W:C:nvhyse",
 						main_options, NULL);
 		if (opt < 0)
 			break;
@@ -741,6 +766,22 @@ int main(int argc, char *argv[])
 				config.time_format = TIME_FORMAT_UTC;
 			else {
 				printf("Invalid time format '%s'", optarg);
+				return EXIT_FAILURE;
+			}
+
+			break;
+		case 'W':
+			if (!uint_from_str(optarg, &config.pcap_file_count) ||
+					config.pcap_file_count == 0) {
+				printf("Invalid file count '%s'\n", optarg);
+				return EXIT_FAILURE;
+			}
+
+			break;
+		case 'C':
+			if (!uint_from_str(optarg, &config.pcap_file_size) ||
+					config.pcap_file_size == 0) {
+				printf("Invalid file size '%s'\n", optarg);
 				return EXIT_FAILURE;
 			}
 
