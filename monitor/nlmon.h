@@ -37,6 +37,10 @@ struct nlmon_config {
 	bool noies;
 	bool read_only;
 	enum time_format time_format;
+
+	/* File size in MB */
+	unsigned int pcap_file_size;
+	unsigned int pcap_file_count;
 };
 
 struct nlmon *nlmon_open(const char *ifname, uint16_t id, const char *pathname,
