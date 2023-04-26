@@ -2283,6 +2283,12 @@ static bool wiphy_update_reg_domain(struct wiphy *wiphy, bool global,
 	if (orig[0] == out_country[0] && orig[1] == out_country[1])
 		return false;
 
+	if ((out_country[0] == '0' && out_country[1] == '0') ||
+			(out_country[0] == 'X' && out_country[1] == 'X')) {
+		l_debug("Not dumping for 00 or XX regdoms");
+		return false;
+	}
+
 	l_debug("New reg domain country code for %s is %c%c",
 		global ? "(global)" : wiphy->name,
 		out_country[0], out_country[1]);
