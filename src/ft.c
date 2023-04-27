@@ -1156,6 +1156,8 @@ int ft_associate(uint32_t ifindex, const uint8_t *addr)
 		return -ENOENT;
 	}
 
+	netdev_disassociate(netdev, info->prev_bssid, 12);
+
 	ft_prepare_handshake(info, hs);
 
 	ret = ft_tx_reassociate(ifindex, info->frequency, info->prev_bssid);

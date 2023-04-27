@@ -4174,6 +4174,33 @@ int netdev_disconnect(struct netdev *netdev,
 	return 0;
 }
 
+int netdev_disassociate(struct netdev *netdev, const uint8_t *target,
+			uint16_t reason)
+{
+	struct l_genl_msg *msg;
+	struct iovec iov[1];
+	/* deauth/disassoc are the same frame format */
+	struct mmpdu_deauthentication disassoc;
+
+	l_debug("");
+
+	/* Authentication body */
+	disassoc.reason_code = L_CPU_TO_LE16(reason);
+
+	iov[0].iov_base = &disassoc;
+	iov[0].iov_len = sizeof(struct mmpdu_deauthentication);
+
+	msg = nl80211_build_cmd_frame(netdev->index, 0x00a0, netdev->addr,
+					target, netdev->frequency, iov, 1);
+
+	if (!l_genl_family_send(nl80211, msg, NULL, NULL, NULL)) {
+		l_genl_msg_unref(msg);
+		return -EIO;
+	}
+
+	return 0;
+}
+
 int netdev_reassociate(struct netdev *netdev, const struct scan_bss *target_bss,
 			const struct scan_bss *orig_bss,
 			struct handshake_state *hs,
