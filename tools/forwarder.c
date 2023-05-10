@@ -15,7 +15,6 @@
 #include "linux/nl80211.h"
 
 static bool debug;
-static bool radio_found;
 static struct l_genl *genl;
 static struct l_genl_family *hwsim;
 static struct l_genl_family *nl80211;
@@ -23,7 +22,7 @@ static int exit_status;
 static struct l_queue *write_queue;
 static struct l_io *io;
 static uint16_t hwsim_id;
-static uint8_t radio_addr[6];
+static struct l_queue *local_radios;
 
 /* Std 802.11, Section 8.2.3 */
 #define IEEE80211_MAX_DATA_LEN		2304
@@ -98,6 +97,16 @@ static size_t mmpdu_header_len(const struct mmpdu_header *mmpdu)
 static const void *mmpdu_body(const struct mmpdu_header *mmpdu)
 {
 	return ((const uint8_t *) mmpdu + mmpdu_header_len(mmpdu));
+}
+
+static bool util_address_is_broadcast(const uint8_t *addr)
+{
+	static uint8_t mcast[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+
+	if (!memcmp(addr, mcast, 6))
+		return true;
+
+	return false;
 }
 
 static bool util_string_to_address(const char *str, uint8_t *out_addr)
@@ -365,6 +374,17 @@ static void send_frame_cb(struct l_genl_msg *msg, void *user_data)
 	}
 }
 
+static bool match_bssid(const void *a, const void *b)
+{
+	const uint8_t *addr1 = a;
+	const uint8_t *addr2 = b;
+
+	if (!memcmp(addr1, addr2, 6))
+		return true;
+
+	return false;
+}
+
 /*
  * Frame data from external source. This should be in netlink format but needs
  * modification since this kernel has no idea about any radios other than
@@ -381,6 +401,8 @@ static bool io_read(struct l_io *io, void *user_data)
 	const void *data;
 	const struct mmpdu_header *mpdu = NULL;
 	uint8_t cmd;
+
+	const struct l_queue_entry *e;
 
 	l = read(l_io_get_fd(io), buf, sizeof(buf));
 	if (l <= 0) {
@@ -430,13 +452,25 @@ static bool io_read(struct l_io *io, void *user_data)
 	if (debug)
 		print_frame(mpdu, false);
 
-	/* Use this radio's address as the receiver */
-	l_genl_msg_append_attr(new, HWSIM_ATTR_ADDR_RECEIVER, 6,
-					radio_addr);
+	for (e = l_queue_get_entries(local_radios); e; e = e->next) {
+		const uint8_t *addr = e->data;
 
-	if (!l_genl_family_send(hwsim, new, NULL, send_frame_cb, NULL)) {
-		l_error("failed to send remote message to kernel");
-		return true;
+		/*
+		 * Check the destination, if not a broadcast and not a local
+		 * radio skip it.
+		 */
+		if (!util_address_is_broadcast(mpdu->address_1) &&
+				memcmp(addr, mpdu->address_1, 6) != 0)
+			continue;
+
+		/* Use this radio's address as the receiver */
+		l_genl_msg_append_attr(new, HWSIM_ATTR_ADDR_RECEIVER, 6, addr);
+
+		if (!l_genl_family_send(hwsim, l_genl_msg_ref(new), NULL,
+					send_frame_cb, NULL)) {
+			l_error("failed to send remote message to kernel");
+		}
+
 	}
 
 	l_genl_msg_unref(msg);
@@ -540,10 +574,14 @@ static void unicast_handler(struct l_genl_msg *msg, void *user_data)
 
 	memcpy(frame->src_ether_addr, mpdu->address_2, ETH_ALEN);
 	memcpy(frame->dst_ether_addr, mpdu->address_1, ETH_ALEN);
+	frame->signal = -30;
 
 	if (debug)
 		print_frame(mpdu, true);
 
+	/*
+	 * TODO: We could skip a round trip if the destination is local.
+	 */
 	send_frame(frame);
 
 	/*
@@ -611,14 +649,22 @@ static void radio_created_cb(struct l_genl_msg *msg, void *user_data)
 {
 	int err = -EINVAL;
 	struct l_genl_attr attr;
+	struct l_queue *found = user_data;
+	uint8_t *tmp;
 
 	if (!l_genl_attr_init(&attr, msg)) {
 		err = l_genl_msg_get_error(msg);
 		if (err < 0)
 			goto error;
 
-		l_info("Created new radio "MAC, MAC_STR(radio_addr));
-		forwarder_ready();
+		tmp = l_queue_pop_head(found);
+		l_free(tmp);
+
+		if (l_queue_isempty(found)) {
+			l_queue_destroy(found, l_free);
+			forwarder_ready();
+		}
+
 		return;
 	}
 
@@ -634,7 +680,8 @@ static void interface_callback(struct l_genl_msg *msg, void *user_data)
 	struct l_genl_attr attr;
 	uint16_t type, len;
 	const void *data;
-	const uint8_t *addr = NULL;
+	uint8_t *addr = NULL;
+	struct l_queue *found = user_data;
 
 	if (!l_genl_attr_init(&attr, msg)) {
 		l_error("Failed to parse GET_INTERFACE");
@@ -647,34 +694,73 @@ static void interface_callback(struct l_genl_msg *msg, void *user_data)
 		if (type != NL80211_ATTR_MAC)
 			continue;
 
-		addr = data;
+		addr = l_memdup(data, 6);
 		break;
 	}
 
-	if (addr && !memcmp(addr, radio_addr, 6))
-		radio_found = true;
+	if (!addr)
+		return;
+
+	l_queue_push_tail(found, addr);
 }
 
 static void interface_done(void *user_data)
 {
 	struct l_genl_msg *msg;
+	struct l_queue *found = user_data;
+	struct l_queue *not_found = NULL;
+	const struct l_queue_entry *e;
 
-	if (radio_found) {
-		l_info("Radio "MAC" found", MAC_STR(radio_addr));
+	/* Purge the found list of any radios seen */
+	for (e = l_queue_get_entries(local_radios); e; e = e->next) {
+		uint8_t *addr = l_queue_remove_if(found, match_bssid, e->data);
+
+		if (addr)
+			l_free(addr);
+		else {
+			l_info("Radio not found, appending");
+
+			if (!not_found)
+				not_found = l_queue_new();
+
+			l_queue_push_tail(not_found, l_memdup(e->data, 6));
+		}
+	}
+
+	/* Must have found some radios we aren't tracking */
+	L_WARN_ON(!l_queue_isempty(found));
+
+	l_queue_destroy(found, l_free);
+
+	/* All radios requested already existed */
+	if (l_queue_isempty(not_found)) {
+		l_queue_destroy(found, l_free);
+
+		l_info("All radios found, starting");
 		forwarder_ready();
 		return;
 	}
 
-	l_info("Radio "MAC" not found, creating...", MAC_STR(radio_addr));
+	/* Some radios didn't exist, create them */
+	for (e = l_queue_get_entries(not_found); e; e = e->next) {
+		uint8_t *addr = e->data;
 
-	msg = l_genl_msg_new(HWSIM_CMD_NEW_RADIO);
-	l_genl_msg_append_attr(msg, HWSIM_ATTR_DESTROY_RADIO_ON_CLOSE, 0, NULL);
-	l_genl_msg_append_attr(msg, HWSIM_ATTR_PERM_ADDR, 6, radio_addr);
+		l_info("Radio "MAC" not found, creating...",
+			MAC_STR(addr));
 
-	if (!l_genl_family_send(hwsim, msg, radio_created_cb, NULL, NULL)) {
-		l_error("failed to send CMD_NEW_RADIO");
-		exit_status = EXIT_FAILURE;
-		l_main_quit();
+		msg = l_genl_msg_new(HWSIM_CMD_NEW_RADIO);
+		l_genl_msg_append_attr(msg, HWSIM_ATTR_DESTROY_RADIO_ON_CLOSE,
+					0, NULL);
+		l_genl_msg_append_attr(msg, HWSIM_ATTR_PERM_ADDR, 6,
+					addr);
+
+		/* Using not_found as a refcount at this point */
+		if (!l_genl_family_send(hwsim, msg, radio_created_cb,
+					not_found, NULL)) {
+			l_error("failed to send CMD_NEW_RADIO");
+			exit_status = EXIT_FAILURE;
+			l_main_quit();
+		}
 	}
 }
 
@@ -695,7 +781,7 @@ static void discovery_done(void *user_data)
 
 	msg = l_genl_msg_new(NL80211_CMD_GET_INTERFACE);
 	if (!l_genl_family_dump(nl80211, msg, interface_callback,
-				NULL, interface_done)) {
+				l_queue_new(), interface_done)) {
 		l_error("Getting nl80211 interface information failed");
 		goto error;
 	}
@@ -757,6 +843,36 @@ static bool init_socket(const char *host, unsigned int port)
 	return true;
 }
 
+static bool populate_mac_list(const char *mac_list)
+{
+	char **macs = l_strsplit(mac_list, ',');
+	char **m = macs;
+	uint8_t *addr;
+
+	if (!macs)
+		return false;
+
+	while (*m) {
+		addr = l_new(uint8_t, 6);
+
+		if (!util_string_to_address(*m, addr)) {
+			l_free(addr);
+			return false;
+		}
+
+		l_info("Tracking local address "MAC, MAC_STR(addr));
+
+		if (!local_radios)
+			local_radios = l_queue_new();
+
+		l_queue_push_tail(local_radios, addr);
+
+		m++;
+	}
+
+	return true;
+}
+
 static void signal_handler(uint32_t signo, void *user_data)
 {
 	switch (signo) {
@@ -779,7 +895,7 @@ static void usage(void)
 {
 	printf("forwarder: Wireless frame forwarder\n");
 	printf("Usage:\n");
-	printf("\t-m,--mac-address <mac>	MAC of virtual radio\n");
+	printf("\t-m,--mac-addresses <m1,m2,>	MACs for local radio\n");
 	printf("\t-s,--server <ip>		IP of routing server\n");
 	printf("\t-p,--port <port>		Port of routing server\n");
 	printf("\t-d,--debug			Enable debugging\n");
@@ -787,7 +903,7 @@ static void usage(void)
 
 int main(int argc, char *argv[])
 {
-	const char *mac_str = NULL;
+	const char *mac_list = NULL;
 	const char *ip_str = NULL;
 	const char *port_str = NULL;
 	unsigned long int port;
@@ -803,7 +919,7 @@ int main(int argc, char *argv[])
 
 		switch (opt) {
 		case 'm':
-			mac_str = optarg;
+			mac_list = optarg;
 			break;
 		case 's':
 			ip_str = optarg;
@@ -824,7 +940,7 @@ int main(int argc, char *argv[])
 		}
 	}
 
-	if (!mac_str || !ip_str || !port_str) {
+	if (!mac_list || !ip_str || !port_str) {
 		fprintf(stderr, "--mac-address, --server, and --port "
 			"are required\n");
 		return EXIT_FAILURE;
@@ -840,8 +956,8 @@ int main(int argc, char *argv[])
 	if (debug)
 		l_debug_enable("*");
 
-	if (!util_string_to_address(mac_str, radio_addr)) {
-		l_error("invalid MAC address '%s'", mac_str);
+	if (!populate_mac_list(mac_list)) {
+		l_error("invalid MAC address list '%s'", mac_list);
 		exit_status = EXIT_FAILURE;
 		goto done;
 	}
@@ -854,19 +970,21 @@ int main(int argc, char *argv[])
 		goto done;
 	}
 
-	l_info("Wireless forwarder node ("MAC")", MAC_STR(radio_addr));
+	l_info("Wireless forwarder node");
 
 	if (!l_main_init())
 		return EXIT_FAILURE;
 
 	if (!init_socket(ip_str, port)) {
 		l_error("unable to connect to remote server '%s'", ip_str);
-		return EXIT_FAILURE;
+		exit_status = EXIT_FAILURE;
+		goto done;
 	}
 
 	genl = l_genl_new();
 	if (!genl) {
 		l_error("Failed to initialize generic netlink");
+		exit_status = EXIT_FAILURE;
 		goto done;
 	}
 
@@ -886,6 +1004,9 @@ int main(int argc, char *argv[])
 		l_queue_destroy(write_queue, io_message_free);
 
 done:
+	if (local_radios)
+		l_queue_destroy(local_radios, l_free);
+
 	l_main_exit();
 
 	return exit_status;
