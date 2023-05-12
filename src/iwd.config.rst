@@ -206,6 +206,19 @@ The group ``[General]`` contains general settings.
        request is just a 'hint' and ultimately left up to the kernel to set the
        country.
 
+   * - PacketsLostRoamThreshold
+     - Value: number of packets (default: **50**)
+
+       The number of packets lost within ``PacketsLostRoamDuration`` that will
+       trigger a roam.
+
+   * - PacketsLostRoamDuration
+     - Value: unsigned int value in seconds (default: **2**)
+
+       The timeframe to count lost packets after the first lost packet is seen.
+       If the count exceeds ``PacketsLostRoamThreshold`` within
+       ``PacketsLostRoamDuration`` a roam will be triggered.
+
 Network
 -------
 
