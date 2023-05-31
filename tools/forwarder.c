@@ -24,6 +24,11 @@ static struct l_io *io;
 static uint16_t hwsim_id;
 static struct l_queue *local_radios;
 
+struct radio_info {
+	uint8_t addr[6];
+	char *hostname;
+};
+
 /* Std 802.11, Section 8.2.3 */
 #define IEEE80211_MAX_DATA_LEN		2304
 
@@ -326,15 +331,13 @@ static bool send_frame(struct hwsim_frame *frame)
 	struct l_genl_msg *msg;
 	uint32_t rx_rate = 2;
 	struct io_message *io_msg;
-	uint8_t rx_addr[8];
-
-	memcpy(rx_addr, frame->dst_ether_addr, 6);
-	rx_addr[0] |= 0x40;
 
 	msg = l_genl_msg_new_sized(HWSIM_CMD_FRAME,
 					128 + frame->payload_len);
 	l_genl_msg_append_attr(msg, HWSIM_ATTR_ADDR_RECEIVER, ETH_ALEN,
-				rx_addr);
+				frame->dst_ether_addr);
+	l_genl_msg_append_attr(msg, HWSIM_ATTR_ADDR_TRANSMITTER, ETH_ALEN,
+				frame->src_ether_addr);
 	l_genl_msg_append_attr(msg, HWSIM_ATTR_FRAME, frame->payload_len,
 				frame->payload);
 	l_genl_msg_append_attr(msg, HWSIM_ATTR_RX_RATE, 4,
@@ -453,18 +456,19 @@ static bool io_read(struct l_io *io, void *user_data)
 		print_frame(mpdu, false);
 
 	for (e = l_queue_get_entries(local_radios); e; e = e->next) {
-		const uint8_t *addr = e->data;
+		struct radio_info *info = e->data;
 
 		/*
 		 * Check the destination, if not a broadcast and not a local
 		 * radio skip it.
 		 */
 		if (!util_address_is_broadcast(mpdu->address_1) &&
-				memcmp(addr, mpdu->address_1, 6) != 0)
+				memcmp(info->addr, mpdu->address_1, 6) != 0)
 			continue;
 
 		/* Use this radio's address as the receiver */
-		l_genl_msg_append_attr(new, HWSIM_ATTR_ADDR_RECEIVER, 6, addr);
+		l_genl_msg_append_attr(new, HWSIM_ATTR_ADDR_RECEIVER, 6,
+					info->addr);
 
 		if (!l_genl_family_send(hwsim, l_genl_msg_ref(new), NULL,
 					send_frame_cb, NULL)) {
@@ -594,8 +598,18 @@ static void unicast_handler(struct l_genl_msg *msg, void *user_data)
 	l_free(frame);
 }
 
+static void io_register_destroy(void *user_data)
+{
+	if (l_queue_isempty(write_queue))
+		return;
+
+	if (!l_io_set_write_handler(io, io_write, NULL, io_register_destroy))
+		l_info("set write handler failed");
+}
+
 static void register_callback(struct l_genl_msg *msg, void *user_data)
 {
+	const struct l_queue_entry *e;
 	int err = l_genl_msg_get_error(msg);
 
 	if (err < 0) {
@@ -608,6 +622,32 @@ static void register_callback(struct l_genl_msg *msg, void *user_data)
 	}
 
 	l_info("Registered as a transmission medium");
+
+	if (!write_queue)
+		write_queue = l_queue_new();
+
+	for (e = l_queue_get_entries(local_radios); e; e = e->next) {
+		struct radio_info *info = e->data;
+		struct io_message *io_msg;
+
+		msg = l_genl_msg_new(HWSIM_CMD_REGISTER);
+
+		l_genl_msg_append_attr(msg, HWSIM_ATTR_ADDR_TRANSMITTER,
+					6, info->addr);
+		if (info->hostname)
+			l_genl_msg_append_attr(msg, HWSIM_ATTR_RADIO_NAME,
+					strlen(info->hostname), info->hostname);
+
+		io_msg = l_new(struct io_message, 1);
+		io_msg->msg = msg;
+		io_msg->data = l_genl_msg_to_data(msg, hwsim_id, NLM_F_ACK, 0,
+							0, &io_msg->size);
+
+		l_queue_push_tail(write_queue, io_msg);
+	}
+
+	if (!l_io_set_write_handler(io, io_write, NULL, io_register_destroy))
+		l_info("set write handler failed");
 }
 
 static void forwarder_ready()
@@ -713,7 +753,9 @@ static void interface_done(void *user_data)
 
 	/* Purge the found list of any radios seen */
 	for (e = l_queue_get_entries(local_radios); e; e = e->next) {
-		uint8_t *addr = l_queue_remove_if(found, match_bssid, e->data);
+		struct radio_info *info = e->data;
+		uint8_t *addr = l_queue_remove_if(found, match_bssid,
+							info->addr);
 
 		if (addr)
 			l_free(addr);
@@ -723,7 +765,7 @@ static void interface_done(void *user_data)
 			if (!not_found)
 				not_found = l_queue_new();
 
-			l_queue_push_tail(not_found, l_memdup(e->data, 6));
+			l_queue_push_tail(not_found, l_memdup(info->addr, 6));
 		}
 	}
 
@@ -843,31 +885,45 @@ static bool init_socket(const char *host, unsigned int port)
 	return true;
 }
 
-static bool populate_mac_list(const char *mac_list)
+static bool populate_radio_list(const char *mac_list, const char *host_list)
 {
 	char **macs = l_strsplit(mac_list, ',');
-	char **m = macs;
-	uint8_t *addr;
+	char **hosts = NULL;
+	unsigned int i;
 
 	if (!macs)
 		return false;
 
-	while (*m) {
-		addr = l_new(uint8_t, 6);
+	if (host_list) {
+		hosts = l_strsplit(host_list, ',');
 
-		if (!util_string_to_address(*m, addr)) {
-			l_free(addr);
+		if (l_strv_length(hosts) != l_strv_length(macs)) {
+			l_strv_free(macs);
+			l_strv_free(hosts);
+
+			l_error("Host list length must equal MAC list length");
+
+			return false;
+		}
+	}
+
+	for (i = 0; macs[i]; i++) {
+		struct radio_info *info = l_new(struct radio_info, 1);
+
+		if (!util_string_to_address(macs[i], info->addr)) {
+			l_free(info);
 			return false;
 		}
 
-		l_info("Tracking local address "MAC, MAC_STR(addr));
+		if (hosts)
+			info->hostname = l_strdup(hosts[i]);
+
+		l_info("Tracking local address "MAC, MAC_STR(info->addr));
 
 		if (!local_radios)
 			local_radios = l_queue_new();
 
-		l_queue_push_tail(local_radios, addr);
-
-		m++;
+		l_queue_push_tail(local_radios, info);
 	}
 
 	return true;
@@ -885,6 +941,7 @@ static void signal_handler(uint32_t signo, void *user_data)
 
 static const struct option main_options[] = {
 	{ "mac-address",	required_argument,	NULL, 'm' },
+	{ "hostnames",		required_argument,	NULL, 'o' },
 	{ "server",		required_argument,	NULL, 's' },
 	{ "debug",		no_argument,		NULL, 'd' },
 	{ "help",	 	no_argument,		NULL, 'h' },
@@ -906,6 +963,7 @@ int main(int argc, char *argv[])
 	const char *mac_list = NULL;
 	const char *ip_str = NULL;
 	const char *port_str = NULL;
+	const char *host_list = NULL;
 	unsigned long int port;
 	unsigned int t;
 	char *endp;
@@ -913,7 +971,7 @@ int main(int argc, char *argv[])
 	for (;;) {
 		int opt;
 
-		opt = getopt_long(argc, argv, "dhm:n:s:p:", main_options, NULL);
+		opt = getopt_long(argc, argv, "dhm:n:s:p:o:", main_options, NULL);
 		if (opt < 0)
 			break;
 
@@ -926,6 +984,9 @@ int main(int argc, char *argv[])
 			break;
 		case 'p':
 			port_str = optarg;
+			break;
+		case 'o':
+			host_list = optarg;
 			break;
 		case 'd':
 			debug = true;
@@ -956,7 +1017,7 @@ int main(int argc, char *argv[])
 	if (debug)
 		l_debug_enable("*");
 
-	if (!populate_mac_list(mac_list)) {
+	if (!populate_radio_list(mac_list, host_list)) {
 		l_error("invalid MAC address list '%s'", mac_list);
 		exit_status = EXIT_FAILURE;
 		goto done;
