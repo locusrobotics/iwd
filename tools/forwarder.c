@@ -871,9 +871,10 @@ static bool init_socket(const char *host, unsigned int port)
 	addr.sin_port = htons(port);
 	memcpy(&addr.sin_addr, he->h_addr_list[0], he->h_length);
 
-	if (connect(fd, (struct sockaddr *) &addr, sizeof(addr)) < 0) {
+	while (connect(fd, (struct sockaddr *) &addr, sizeof(addr)) < 0) {
 		l_error("could not connect connect: %s", strerror(errno));
-		return false;
+
+		sleep(1);
 	}
 
 	io = l_io_new(fd);
