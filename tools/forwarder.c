@@ -304,30 +304,6 @@ static void print_frame(const struct mmpdu_header *mpdu, bool tx)
 	}
 }
 
-static bool send_frame_tx_info(struct hwsim_frame *frame)
-{
-	struct l_genl_msg *msg;
-
-	frame->flags |= HWSIM_TX_STAT_ACK;
-
-	msg = l_genl_msg_new_sized(HWSIM_CMD_TX_INFO_FRAME,
-					128 + frame->tx_info_len);
-	l_genl_msg_append_attr(msg, HWSIM_ATTR_ADDR_TRANSMITTER, ETH_ALEN,
-				frame->src_ether_addr);
-	l_genl_msg_append_attr(msg, HWSIM_ATTR_FLAGS, 4, &frame->flags);
-	l_genl_msg_append_attr(msg, HWSIM_ATTR_SIGNAL, 4, &frame->signal);
-	l_genl_msg_append_attr(msg, HWSIM_ATTR_COOKIE, 8, frame->cookie);
-	l_genl_msg_append_attr(msg, HWSIM_ATTR_TX_INFO, frame->tx_info_len,
-				frame->tx_info);
-
-	if (!l_genl_family_send(hwsim, msg, NULL, NULL, NULL)) {
-		l_error("Sending HWSIM_CMD_TX_INFO_FRAME failed");
-		return false;
-	}
-
-	return true;
-}
-
 static bool send_frame(struct hwsim_frame *frame)
 {
 	struct l_genl_msg *msg;
@@ -354,6 +330,7 @@ static bool send_frame(struct hwsim_frame *frame)
 	l_genl_msg_append_attr(msg, HWSIM_ATTR_COOKIE, 8, frame->cookie);
 	l_genl_msg_append_attr(msg, HWSIM_ATTR_TX_INFO, frame->tx_info_len,
 				frame->tx_info);
+	l_genl_msg_append_attr(msg, HWSIM_ATTR_FLAGS, 4, &frame->flags);
 
 	io_msg = l_new(struct io_message, 1);
 	io_msg->msg = msg;
@@ -393,6 +370,82 @@ static bool match_bssid(const void *a, const void *b)
 	return false;
 }
 
+static void handle_tx_info(struct l_genl_msg *msg)
+{
+	if (!l_genl_family_send(hwsim, msg, NULL, NULL, NULL)) {
+		l_error("Sending HWSIM_CMD_TX_INFO_FRAME failed");
+		return;
+	}
+}
+
+static void send_io_tx_info(struct l_genl_msg *msg)
+{
+	struct l_genl_attr attr;
+	uint16_t type, len;
+	const void *data;
+	const struct mmpdu_header *mpdu = NULL;
+	uint32_t flags = 0;
+	int32_t signal = 0;
+	uint64_t cookie = 0;
+	const uint8_t *tx_info = NULL;
+	size_t tx_info_len = 0;
+	struct io_message *io_msg;
+
+	if (!l_genl_attr_init(&attr, msg)) {
+		l_error("failed to parse genl message");
+		return;
+	}
+
+	while (l_genl_attr_next(&attr, &type, &len, &data)) {
+		switch (type) {
+		case HWSIM_ATTR_FRAME:
+			mpdu = (const struct mmpdu_header *)data;
+			break;
+		case HWSIM_ATTR_FLAGS:
+			flags = l_get_u32(data);
+			flags |= HWSIM_TX_STAT_ACK;
+			break;
+		case HWSIM_ATTR_SIGNAL:
+			signal |= l_get_s32(data);
+			break;
+		case HWSIM_ATTR_COOKIE:
+			cookie = l_get_u64(data);
+			break;
+		case HWSIM_ATTR_TX_INFO:
+			tx_info = data;
+			tx_info_len = len;
+			break;
+		}
+	}
+
+	if (!flags || !signal || !cookie || !tx_info || !mpdu)
+		return;
+
+	msg = l_genl_msg_new_sized(HWSIM_CMD_TX_INFO_FRAME,
+					128 + tx_info_len);
+	l_genl_msg_append_attr(msg, HWSIM_ATTR_ADDR_TRANSMITTER, ETH_ALEN,
+				mpdu->address_2);
+	l_genl_msg_append_attr(msg, HWSIM_ATTR_ADDR_RECEIVER, ETH_ALEN,
+				mpdu->address_1);
+	l_genl_msg_append_attr(msg, HWSIM_ATTR_FLAGS, 4, &flags);
+	l_genl_msg_append_attr(msg, HWSIM_ATTR_SIGNAL, 4, &signal);
+	l_genl_msg_append_attr(msg, HWSIM_ATTR_COOKIE, 8, &cookie);
+	l_genl_msg_append_attr(msg, HWSIM_ATTR_TX_INFO, tx_info_len, tx_info);
+
+	io_msg = l_new(struct io_message, 1);
+	io_msg->msg = msg;
+	io_msg->data = l_genl_msg_to_data(msg, hwsim_id, NLM_F_ACK, 0, 0,
+						&io_msg->size);
+
+	if (!write_queue)
+		write_queue = l_queue_new();
+
+	l_queue_push_tail(write_queue, io_msg);
+
+	if (!l_io_set_write_handler(io, io_write, NULL, NULL))
+		l_info("set write handler failed");
+}
+
 /*
  * Frame data from external source. This should be in netlink format but needs
  * modification since this kernel has no idea about any radios other than
@@ -426,6 +479,11 @@ static bool io_read(struct l_io *io, void *user_data)
 
 	cmd = l_genl_msg_get_command(msg);
 
+	if (cmd == HWSIM_CMD_TX_INFO_FRAME) {
+		handle_tx_info(msg);
+		return true;
+	}
+
 	/*
 	 * TODO: HWSIM_CMD_TX_INFO?
 	 */
@@ -457,6 +515,9 @@ static bool io_read(struct l_io *io, void *user_data)
 		}
 	}
 
+	/* Send back TX info to ack the frame */
+	send_io_tx_info(msg);
+
 	if (debug)
 		print_frame(mpdu, false);
 
@@ -478,8 +539,8 @@ static bool io_read(struct l_io *io, void *user_data)
 		if (!l_genl_family_send(hwsim, l_genl_msg_ref(new), NULL,
 					send_frame_cb, NULL)) {
 			l_error("failed to send remote message to kernel");
+			continue;
 		}
-
 	}
 
 	l_genl_msg_unref(msg);
@@ -592,13 +653,6 @@ static void unicast_handler(struct l_genl_msg *msg, void *user_data)
 	 * TODO: We could skip a round trip if the destination is local.
 	 */
 	send_frame(frame);
-
-	/*
-	 * TODO: This will always tell the kernel the frame was acked. Instead
-	 * the peer should send a TX Info message or we need to wait for the
-	 * ack and generate our own TX info.
-	 */
-	send_frame_tx_info(frame);
 
 	l_free(frame);
 }
