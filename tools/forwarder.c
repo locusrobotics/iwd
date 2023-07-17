@@ -23,6 +23,8 @@ static struct l_queue *write_queue;
 static struct l_io *io;
 static uint16_t hwsim_id;
 static struct l_queue *local_radios;
+static const char *server;
+static unsigned long int port;
 
 struct radio_info {
 	uint8_t addr[6];
@@ -332,6 +334,9 @@ static bool send_frame(struct hwsim_frame *frame)
 	uint32_t rx_rate = 2;
 	struct io_message *io_msg;
 
+	if (!io)
+		return true;
+
 	msg = l_genl_msg_new_sized(HWSIM_CMD_FRAME,
 					128 + frame->payload_len);
 	l_genl_msg_append_attr(msg, HWSIM_ATTR_ADDR_RECEIVER, ETH_ALEN,
@@ -607,21 +612,21 @@ static void io_register_destroy(void *user_data)
 		l_info("set write handler failed");
 }
 
-static void register_callback(struct l_genl_msg *msg, void *user_data)
+static void create_socket_cb(struct l_timeout *timeout, void *user_data);
+
+static void io_read_destroy(void *user_data)
+{
+	l_info("read socket closed, attempting reconnect");
+
+	io = NULL;
+
+	create_socket_cb(NULL, NULL);
+}
+
+static void register_server(void)
 {
 	const struct l_queue_entry *e;
-	int err = l_genl_msg_get_error(msg);
-
-	if (err < 0) {
-		l_error("HWSIM_CMD_REGISTER failed: %s (%d)",
-			strerror(-err), -err);
-
-		exit_status = EXIT_FAILURE;
-		l_main_quit();
-		return;
-	}
-
-	l_info("Registered as a transmission medium");
+	struct l_genl_msg *msg;
 
 	if (!write_queue)
 		write_queue = l_queue_new();
@@ -648,6 +653,83 @@ static void register_callback(struct l_genl_msg *msg, void *user_data)
 
 	if (!l_io_set_write_handler(io, io_write, NULL, io_register_destroy))
 		l_info("set write handler failed");
+}
+
+static void create_socket_cb(struct l_timeout *timeout, void *user_data)
+{
+	struct hostent *he;
+	struct in_addr **addr_list;
+	struct sockaddr_in addr;
+	int fd;
+
+	if (timeout)
+		l_timeout_remove(timeout);
+
+	he = gethostbyname(server);
+	if (!he) {
+		l_error("gethostbyname: %s\n", strerror(errno));
+		goto failed;
+	}
+
+	addr_list = (struct in_addr **) he->h_addr_list;
+	if (!addr_list) {
+		l_error("No host addresses found\n");
+		goto failed;
+	}
+
+	fd = socket(AF_INET, SOCK_STREAM, 0);
+	if (fd < 0) {
+		l_error("could not create socket: %s", strerror(errno));
+		goto failed;
+	}
+
+	memset(&addr, 0, sizeof(addr));
+	addr.sin_family = AF_INET;
+	addr.sin_port = htons(port);
+	memcpy(&addr.sin_addr, he->h_addr_list[0], he->h_length);
+
+	if (connect(fd, (struct sockaddr *) &addr, sizeof(addr)) < 0) {
+		close(fd);
+		goto try_again;
+	}
+
+	io = l_io_new(fd);
+	l_io_set_close_on_destroy(io, true);
+	l_io_set_read_handler(io, io_read, NULL, io_read_destroy);
+
+	l_info("Connected to remote server %s", server);
+
+	register_server();
+
+	return;
+
+try_again:
+	l_info("Cannot connect to %s:%ld, trying again in 1s", server, port);
+	l_timeout_create(1, create_socket_cb, NULL, NULL);
+
+	return;
+
+failed:
+	exit_status = EXIT_FAILURE;
+	l_main_quit();
+}
+
+static void register_callback(struct l_genl_msg *msg, void *user_data)
+{
+	int err = l_genl_msg_get_error(msg);
+
+	if (err < 0) {
+		l_error("HWSIM_CMD_REGISTER failed: %s (%d)",
+			strerror(-err), -err);
+
+		exit_status = EXIT_FAILURE;
+		l_main_quit();
+		return;
+	}
+
+	l_info("Registered as a transmission medium");
+
+	create_socket_cb(NULL, NULL);
 }
 
 static void forwarder_ready()
@@ -834,58 +916,6 @@ error:
 	l_main_quit();
 }
 
-static void io_read_destroy(void *user_data)
-{
-	l_info("read socket closed, exiting");
-
-	l_main_quit();
-}
-
-static bool init_socket(const char *host, unsigned int port)
-{
-	struct hostent *he;
-	struct in_addr **addr_list;
-	struct sockaddr_in addr;
-	int fd;
-
-	he = gethostbyname(host);
-	if (!he) {
-		fprintf(stderr, "gethostbyname: %s\n", strerror(errno));
-		return false;
-	}
-
-	addr_list = (struct in_addr **) he->h_addr_list;
-	if (!addr_list) {
-		fprintf(stderr, "No host addresses found\n");
-		return false;
-	}
-
-	fd = socket(AF_INET, SOCK_STREAM, 0);
-	if (fd < 0) {
-		l_error("could not create socket: %s", strerror(errno));
-		return false;
-	}
-
-	memset(&addr, 0, sizeof(addr));
-	addr.sin_family = AF_INET;
-	addr.sin_port = htons(port);
-	memcpy(&addr.sin_addr, he->h_addr_list[0], he->h_length);
-
-	while (connect(fd, (struct sockaddr *) &addr, sizeof(addr)) < 0) {
-		l_error("could not connect connect: %s", strerror(errno));
-
-		sleep(1);
-	}
-
-	io = l_io_new(fd);
-	l_io_set_close_on_destroy(io, true);
-	l_io_set_read_handler(io, io_read, NULL, io_read_destroy);
-
-	l_info("Connected to remote server %s", host);
-
-	return true;
-}
-
 static bool populate_radio_list(const char *mac_list, const char *host_list)
 {
 	char **macs = l_strsplit(mac_list, ',');
@@ -962,10 +992,8 @@ static void usage(void)
 int main(int argc, char *argv[])
 {
 	const char *mac_list = NULL;
-	const char *ip_str = NULL;
 	const char *port_str = NULL;
 	const char *host_list = NULL;
-	unsigned long int port;
 	unsigned int t;
 	char *endp;
 
@@ -981,7 +1009,7 @@ int main(int argc, char *argv[])
 			mac_list = optarg;
 			break;
 		case 's':
-			ip_str = optarg;
+			server = optarg;
 			break;
 		case 'p':
 			port_str = optarg;
@@ -1002,7 +1030,7 @@ int main(int argc, char *argv[])
 		}
 	}
 
-	if (!mac_list || !ip_str || !port_str) {
+	if (!mac_list || !server || !port_str) {
 		fprintf(stderr, "--mac-address, --server, and --port "
 			"are required\n");
 		return EXIT_FAILURE;
@@ -1037,12 +1065,6 @@ int main(int argc, char *argv[])
 	if (!l_main_init())
 		return EXIT_FAILURE;
 
-	if (!init_socket(ip_str, port)) {
-		l_error("unable to connect to remote server '%s'", ip_str);
-		exit_status = EXIT_FAILURE;
-		goto done;
-	}
-
 	genl = l_genl_new();
 	if (!genl) {
 		l_error("Failed to initialize generic netlink");
@@ -1068,6 +1090,9 @@ int main(int argc, char *argv[])
 done:
 	if (local_radios)
 		l_queue_destroy(local_radios, l_free);
+
+	if (io)
+		l_io_destroy(io);
 
 	l_main_exit();
 
