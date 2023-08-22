@@ -58,6 +58,7 @@ struct ft_info {
 	uint32_t frequency;
 	uint32_t ds_frequency;
 	uint32_t offchannel_id;
+	uint16_t status;
 
 	struct l_timeout *timeout;
 	struct wiphy_radio_work_item work;
@@ -154,6 +155,7 @@ static bool ft_parse_authentication_resp_frame(const uint8_t *data, size_t len,
 		return false;
 	if (memcmp(data + 16, addr3, 6))
 		return false;
+
 
 	/* Check Authentication algorithm number is FT (2) */
 	if (l_get_le16(data + 24) != 2)
@@ -527,8 +529,6 @@ static int ft_over_ds_parse_action_response(const uint8_t *frame,
 		return -EINVAL;
 
 	status = l_get_le16(frame + 14);
-	if (status != 0)
-		return (int)status;
 
 	if (spa_out)
 		*spa_out = spa;
@@ -541,7 +541,7 @@ static int ft_over_ds_parse_action_response(const uint8_t *frame,
 		*ies_len = frame_len - 16;
 	}
 
-	return 0;
+	return (int)status;
 }
 
 int __ft_rx_associate(uint32_t ifindex, const uint8_t *frame, size_t frame_len)
@@ -825,7 +825,7 @@ void __ft_rx_action(uint32_t ifindex, const uint8_t *frame, size_t frame_len)
 
 	ret = ft_over_ds_parse_action_response(frame, frame_len, &spa, &aa,
 						&ies, &ies_len);
-	if (ret != 0) {
+	if (ret < 0) {
 		l_debug("Could not parse action response");
 		return;
 	}
@@ -836,6 +836,14 @@ void __ft_rx_action(uint32_t ifindex, const uint8_t *frame, size_t frame_len)
 		return;
 	}
 
+	info->status = ret;
+
+	if (info->status != 0) {
+		l_debug("BSS "MAC" rejected FT action with status=%u",
+				MAC_STR(info->aa), info->status);
+		goto done;
+	}
+
 	if (!ft_parse_ies(info, hs, ies, ies_len)) {
 		l_debug("Could not parse action response IEs");
 		goto ft_error;
@@ -843,6 +851,7 @@ void __ft_rx_action(uint32_t ifindex, const uint8_t *frame, size_t frame_len)
 
 	info->parsed = true;
 
+done:
 	l_timeout_remove(info->timeout);
 	info->timeout = NULL;
 
@@ -872,6 +881,7 @@ static struct ft_info *ft_info_new(struct handshake_state *hs,
 						target_bss->rsne[1] + 2);
 
 	l_getrandom(info->snonce, 32);
+	info->status = 0xffff;
 
 	return info;
 }
@@ -998,7 +1008,6 @@ void __ft_rx_authenticate(uint32_t ifindex, const uint8_t *frame,
 	struct netdev *netdev = netdev_find(ifindex);
 	struct handshake_state *hs = netdev_get_handshake(netdev);
 	struct ft_info *info;
-	uint16_t status;
 	const uint8_t *ies;
 	size_t ies_len;
 
@@ -1008,14 +1017,14 @@ void __ft_rx_authenticate(uint32_t ifindex, const uint8_t *frame,
 
 	if (!ft_parse_authentication_resp_frame(frame, frame_len,
 					info->spa, info->aa, info->aa, 2,
-					&status, &ies, &ies_len)) {
+					&info->status, &ies, &ies_len)) {
 		l_debug("Could not parse auth response");
 		return;
 	}
 
-	if (status != 0) {
+	if (info->status != 0) {
 		l_debug("BSS "MAC" rejected FT auth with status=%u",
-				MAC_STR(info->aa), status);
+				MAC_STR(info->aa), info->status);
 		goto cancel;
 	}
 
@@ -1165,10 +1174,20 @@ int ft_associate(uint32_t ifindex, const uint8_t *addr)
 	 * attempt so clear out the entry so FT-over-Air can try again.
 	 */
 	if (!info->parsed) {
+		uint16_t status = info->status;
+
 		l_queue_remove(info_list, info);
 		ft_info_destroy(info);
 
-		return -ENOENT;
+		/*
+		 * The status may have been successful but the IEs were invalid,
+		 * treat this the same as no response.
+		 */
+		if (status == 0xffff || status == 0)
+			return -ENOENT;
+
+		/* If the AP rejected for some reason, relay this to station */
+		return (int)status;
 	}
 
 	ft_prepare_handshake(info, hs);
