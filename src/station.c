@@ -3335,6 +3335,11 @@ static void station_packets_lost(struct station *station, uint32_t num_pkts)
 	if (station_cannot_roam(station))
 		return;
 
+	if (station->roam_trigger_timeout) {
+		l_timeout_remove(station->roam_trigger_timeout);
+		station->roam_trigger_timeout = NULL;
+	}
+
 	l_debug("Packets lost in duration exceeded maximum, roaming");
 
 	station->force_roaming = true;
