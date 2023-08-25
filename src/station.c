@@ -2649,6 +2649,11 @@ next:
 
 	/* See if we have anywhere to roam to */
 	if (l_queue_isempty(station->roam_bss_list)) {
+		if (station->roam_freqs) {
+			scan_freq_set_free(station->roam_freqs);
+			station->roam_freqs = NULL;
+		}
+
 		station_debug_event(station, "no-roam-candidates");
 		goto fail;
 	}
@@ -2758,8 +2763,11 @@ static void station_neighbor_report_cb(struct netdev *netdev, int err,
 
 	r = station_roam_scan(station, freq_set);
 
-	if (freq_set)
-		scan_freq_set_free(freq_set);
+	/* Clear out the old roam frequency list */
+	if (station->roam_freqs)
+		scan_freq_set_free(station->roam_freqs);
+
+	station->roam_freqs = freq_set;
 
 	if (r < 0)
 		station_roam_failed(station);
