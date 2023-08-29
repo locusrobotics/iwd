@@ -1071,7 +1071,7 @@ int ft_authenticate(uint32_t ifindex, const struct scan_bss *target)
 	info->offchannel_id = offchannel_start(netdev_get_wdev_id(netdev),
 						WIPHY_WORK_PRIORITY_FT,
 						target->frequency,
-						200, ft_send_authenticate, info,
+						1000, ft_send_authenticate, info,
 						ft_authenticate_destroy);
 
 	l_queue_push_tail(info_list, info);
