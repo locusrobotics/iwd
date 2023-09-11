@@ -8,7 +8,9 @@ Wants=network.target
 [Service]
 Type=dbus
 BusName=net.connman.iwd
-ExecStart=@libexecdir@/iwd
+ExecStart=@libexecdir@/iwd -d
+Environment="IWD_DHCP_DEBUG=debug"
+
 NotifyAccess=main
 LimitNPROC=1
 Restart=on-failure
