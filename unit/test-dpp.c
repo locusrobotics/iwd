@@ -544,6 +544,28 @@ static void test_pkex_key_derivation(const void *user_data)
 	CHECK_FROM_STR(vector->v, tmp, 32);
 }
 
+static void test_settings_to_json(const void *data)
+{
+	struct l_settings *settings = l_settings_new();
+	char *json;
+	const char *json_exp = "\"IPv4\":{\"SendHostname\":\"true\"},"
+				"\"Settings\":{\"AutoConnect\":\"true\","
+						"\"Hidden\":\"false\"}";
+
+	/* Passphrase should be excluded */
+	l_settings_set_string(settings, "Security", "Passphrase", "secret123");
+	l_settings_set_bool(settings, "IPv4", "SendHostname", true);
+	l_settings_set_bool(settings, "Settings", "AutoConnect", true);
+	l_settings_set_bool(settings, "Settings", "Hidden", false);
+
+
+	json = dpp_settings_to_json(settings);
+
+	assert(!strcmp(json, json_exp));
+
+	l_free(json);
+}
+
 int main(int argc, char *argv[])
 {
 	l_test_init(&argc, &argv);
@@ -574,6 +596,7 @@ int main(int argc, char *argv[])
 	l_test_add("DPP URI bad key", test_uri_parse, &bad_key);
 	l_test_add("DPP URI bad channels", test_bad_channels, &bad_channels);
 	l_test_add("DPP URI unexpected ID", test_uri_parse, &unexpected_id);
+	l_test_add("DPP settings to JSON", test_settings_to_json, NULL);
 
 	return l_test_run();
 }
