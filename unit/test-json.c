@@ -139,6 +139,9 @@ static void test_json_empty_objects(const void *data)
 	struct json_contents *c = json_contents_new(empty, strlen(empty));
 
 	json_iter_init(&iter, c);
+
+	json_iter_init(&iter, c);
+	assert(!json_iter_get_key(&iter, NULL));
 	assert(json_iter_parse(&iter, JSON_UNDEFINED));
 
 	assert(json_iter_parse(&iter,
@@ -262,7 +265,6 @@ static void check_primitives(struct json_iter *i, struct json_iter *ui,
 
 	if (obj) {
 		assert(json_iter_is_valid(obj));
-		assert(!json_iter_next(obj));
 		assert(json_iter_parse(obj,
 			JSON_MANDATORY("null_val", JSON_PRIMITIVE, null),
 			JSON_MANDATORY("false_val", JSON_PRIMITIVE, f),
@@ -498,7 +500,7 @@ static void test_json_nested_arrays(const void *data)
 			assert(count2 == 2);
 			break;
 		case 3:
-			assert(count2 == 0);
+			assert(count2 == 1);
 			break;
 		case 4:
 			assert(count2 == 2);
@@ -515,6 +517,91 @@ static void test_json_nested_arrays(const void *data)
 	json_contents_free(c);
 }
 
+static void test_json_iterate_object(const void *data)
+{
+	struct json_iter iter;
+	struct json_iter array;
+	struct json_iter object;
+	struct json_iter nested;
+	int ivalue;
+	char *key;
+	char *str;
+	int count = 0;
+	char json[] =	"{"
+				"\"array\":[1, 2, 3, 4],"
+				"\"integer\":1,"
+				"\"object\":{"
+					"\"nested\":{"
+						"\"string\":\"test\""
+					"}"
+				"}"
+			"}";
+
+	struct json_contents *c = json_contents_new(json, strlen(json));
+
+	assert(c);
+
+	json_iter_init(&iter, c);
+
+	/* Main outer object */
+	assert(json_iter_is_valid(&iter));
+	assert(json_iter_get_type(&iter) == JSON_OBJECT);
+	assert(!json_iter_get_key(&iter, NULL));
+
+	/* "array" */
+	assert(json_iter_next(&iter));
+	assert(json_iter_get_key(&iter, &key));
+	assert(!strcmp(key, "array"));
+	l_free(key);
+	assert(json_iter_get_type(&iter) == JSON_ARRAY);
+	assert(json_iter_get_container(&iter, &array));
+	while (json_iter_next(&array)) {
+		assert(json_iter_get_type(&array) == JSON_PRIMITIVE);
+		count++;
+	}
+	assert(count == 4);
+
+	/* "integer" */
+	assert(json_iter_next(&iter));
+	assert(json_iter_get_key(&iter, &key));
+	assert(!strcmp(key, "integer"));
+	l_free(key);
+	assert(json_iter_get_type(&iter) == JSON_PRIMITIVE);
+	assert(json_iter_get_int(&iter, &ivalue));
+	assert(ivalue == 1);
+
+	/* "object" */
+	assert(json_iter_next(&iter));
+	assert(json_iter_get_key(&iter, &key));
+	assert(!strcmp(key, "object"));
+	l_free(key);
+	assert(json_iter_get_type(&iter) == JSON_OBJECT);
+	assert(json_iter_get_container(&iter, &object));
+
+	/* "nested" */
+	assert(json_iter_next(&object));
+	assert(json_iter_get_container(&object, &nested));
+	assert(json_iter_get_key(&nested, &key));
+	assert(!strcmp(key, "nested"));
+	l_free(key);
+
+	/* "string" */
+	assert(json_iter_next(&nested));
+	assert(json_iter_get_key(&nested, &key));
+	assert(!strcmp(key, "string"));
+	l_free(key);
+	assert(json_iter_get_type(&nested) == JSON_STRING);
+	assert(json_iter_get_string(&nested, &str));
+	assert(!strcmp(str, "test"));
+
+	/* end nested */
+	assert(!json_iter_next(&nested));
+	/* end object */
+	assert(!json_iter_next(&object));
+	/* end outer object */
+	assert(!json_iter_next(&iter));
+}
+
 int main(int argc, char *argv[])
 {
 	l_test_init(&argc, &argv);
@@ -528,6 +615,7 @@ int main(int argc, char *argv[])
 	l_test_add("json test primitives", test_json_primitives, NULL);
 	l_test_add("json test arrays", test_json_arrays, NULL);
 	l_test_add("json test nested arrays", test_json_nested_arrays, NULL);
+	l_test_add("json iterate object", test_json_iterate_object, NULL);
 
 	return l_test_run();
 }
