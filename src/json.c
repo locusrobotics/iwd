@@ -130,6 +130,7 @@ void json_iter_init(struct json_iter *iter, struct json_contents *c)
 	iter->contents = c;
 	iter->start = 0;
 	iter->count = c->tokens_len;
+	iter->current = 0;
 }
 
 void json_contents_free(struct json_contents *c)
@@ -413,11 +414,8 @@ bool json_iter_get_container(struct json_iter *iter,
 	return true;
 }
 
-bool json_iter_get_string(struct json_iter *iter, char **s)
+static bool get_string(struct json_contents *c, jsmntok_t *t, char **s)
 {
-	struct json_contents *c = iter->contents;
-	jsmntok_t *t = c->tokens + iter->current;
-
 	if (t->type != JSMN_STRING)
 		return false;
 
@@ -425,6 +423,14 @@ bool json_iter_get_string(struct json_iter *iter, char **s)
 		*s = TOK_TO_STR(c->json, t);
 
 	return true;
+}
+
+bool json_iter_get_string(struct json_iter *iter, char **s)
+{
+	struct json_contents *c = iter->contents;
+	jsmntok_t *t = c->tokens + iter->current;
+
+	return get_string(c, t, s);
 }
 
 enum json_type json_iter_get_type(struct json_iter *iter)
@@ -435,13 +441,31 @@ enum json_type json_iter_get_type(struct json_iter *iter)
 	return (enum json_type) t->type;
 }
 
+bool json_iter_get_key(struct json_iter *iter, char **s)
+{
+	struct json_contents *c = iter->contents;
+	jsmntok_t *t;
+
+	/* The main outer object, with no key */
+	if (iter->current < 1)
+		return false;
+
+	t = c->tokens + iter->current - 1;
+
+	if (c->tokens[iter->start].type != JSMN_OBJECT)
+		return false;
+
+	return get_string(c, t, s);
+}
+
 bool json_iter_next(struct json_iter *iter)
 {
 	struct json_contents *c = iter->contents;
 	jsmntok_t *t = c->tokens + iter->current;
 	int inc = 1;
 
-	if (c->tokens[iter->start].type != JSMN_ARRAY)
+	if (c->tokens[iter->start].type != JSMN_ARRAY &&
+				c->tokens[iter->start].type != JSMN_OBJECT)
 		return false;
 
 	/*
@@ -468,6 +492,24 @@ bool json_iter_next(struct json_iter *iter)
 		return false;
 
 	iter->current += inc;
+
+	/*
+	 * The iteration was started on an object so increment by both the
+	 * key token (above) and the value token.
+	 */
+	if (c->tokens[iter->start].type == JSMN_OBJECT) {
+		t = c->tokens + iter->current;
+		inc = 1;
+
+		if ((t->type == JSMN_OBJECT || t->type == JSMN_ARRAY) &&
+				t->size)
+			inc = count_tokens_in_container(iter, t) + 1;
+
+		if (c->tokens + iter->current + inc >= ITER_END(iter))
+			return false;
+
+		iter->current += inc;
+	}
 
 	return true;
 }
