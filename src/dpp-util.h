@@ -117,6 +117,10 @@ struct dpp_configuration {
 	uint32_t akm_suites;
 	char *passphrase;
 	char *psk;		/* hex string */
+	/* Extra settings sent to Enrollee */
+	char *extra_string;
+	/* Parsed settings from Configurator */
+	struct l_settings *extra_settings;
 };
 
 struct dpp_configuration *dpp_parse_configuration_object(const char *json,
@@ -127,6 +131,7 @@ struct dpp_configuration *dpp_configuration_new(
 					enum ie_rsn_akm_suite akm_suite);
 char *dpp_configuration_to_json(struct dpp_configuration *config);
 void dpp_configuration_free(struct dpp_configuration *conf);
+char *dpp_settings_to_json(const struct l_settings *settings);
 
 struct dpp_attr_iter {
 	const uint8_t *pos;

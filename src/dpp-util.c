@@ -144,6 +144,43 @@ static uint32_t dpp_parse_akm(char *akms)
 	return akm_out;
 }
 
+static struct l_settings *append_extra_settings(struct json_iter *iter)
+{
+	struct l_settings *settings = l_settings_new();
+	struct json_iter nested;
+
+	while (json_iter_next(iter)) {
+		_auto_(l_free) char *group = NULL;
+
+		if (json_iter_get_type(iter) != JSON_OBJECT)
+			goto failed;
+		if (!json_iter_get_key(iter, &group))
+			goto failed;
+		if (!json_iter_get_container(iter, &nested))
+			goto failed;
+
+		while (json_iter_next(&nested)) {
+			_auto_(l_free) char *key = NULL;
+			_auto_(l_free) char *value = NULL;
+			if (json_iter_get_type(&nested) != JSON_STRING)
+				goto failed;
+
+			if (!json_iter_get_key(&nested, &key))
+				goto failed;
+			if (!json_iter_get_string(&nested, &value))
+				goto failed;
+
+			l_settings_set_value(settings, group, key, value);
+		}
+	}
+
+	return settings;
+
+failed:
+	l_settings_free(settings);
+	return NULL;
+}
+
 /*
  * TODO: This handles the most basic configuration. i.e. a configuration object
  * with ssid/passphrase/akm.
@@ -156,6 +193,7 @@ struct dpp_configuration *dpp_parse_configuration_object(const char *json,
 	struct json_iter iter;
 	struct json_iter discovery;
 	struct json_iter cred;
+	struct json_iter extra;
 	_auto_(l_free) char *tech = NULL;
 	_auto_(l_free) char *ssid = NULL;
 	_auto_(l_free) char *akm = NULL;
@@ -172,6 +210,7 @@ struct dpp_configuration *dpp_parse_configuration_object(const char *json,
 			JSON_MANDATORY("wi-fi_tech", JSON_STRING, &tech),
 			JSON_MANDATORY("discovery", JSON_OBJECT, &discovery),
 			JSON_MANDATORY("cred", JSON_OBJECT, &cred),
+			JSON_OPTIONAL("iwd_settings", JSON_OBJECT, &extra),
 			JSON_UNDEFINED))
 		goto free_contents;
 
@@ -210,6 +249,12 @@ struct dpp_configuration *dpp_parse_configuration_object(const char *json,
 	if (!config->akm_suites)
 		goto free_config;
 
+	if (json_iter_is_valid(&extra)) {
+		config->extra_settings = append_extra_settings(&extra);
+		if (!config->extra_settings)
+			l_warn("Extra settings failed to parse!");
+	}
+
 	json_contents_free(c);
 
 	return config;
@@ -241,6 +286,120 @@ static const char *dpp_akm_to_string(enum ie_rsn_akm_suite akm_suite)
 	}
 }
 
+struct exclude_entry {
+	char *group;
+	char **keys;
+};
+
+static char *settings_keys[] = { "AddressOverride", NULL };
+static char *ipv4_keys[] = { "Address", NULL };
+static char *ipv6_keys[] = { "Address", NULL };
+
+static struct exclude_entry exclude_settings[] = {
+	{ "Security", NULL },
+	{ "Settings", settings_keys },
+	{ "IPv4", ipv4_keys },
+	{ "IPv6", ipv6_keys }
+};
+
+static bool is_excluded(const char *group, const char *key)
+{
+	unsigned int i;
+
+	for (i = 0; i < L_ARRAY_SIZE(exclude_settings); i++) {
+		if (strcmp(exclude_settings[i].group, group))
+			continue;
+
+		if (!exclude_settings[i].keys)
+			return true;
+
+		return l_strv_contains(exclude_settings[i].keys, key);
+	}
+
+	return false;
+}
+
+#define REMAINING(buf, ptr) (sizeof(buf) - (ptr - buf))
+#define WRITE_IF_SPACE(buf, ptr, fmt, ...) \
+({ \
+	bool written = true; \
+	int n = snprintf(ptr, REMAINING(buf, ptr), fmt, ##__VA_ARGS__); \
+	if (n >= (int)REMAINING(buf, ptr)) \
+		written = false; \
+	else \
+		ptr += n; \
+	written; \
+})
+
+char *dpp_settings_to_json(const struct l_settings *settings)
+{
+	char **groups = l_settings_get_groups(settings);
+	char **group;
+	static char json[256];
+	char *ptr = json;
+	bool object_set = false;
+
+	memset(json, 0, sizeof(json));
+
+	for (group = groups; *group; group++) {
+		bool group_set = false;
+		char **key;
+		char **keys = l_settings_get_keys(settings, *group);
+
+		for (key = keys; *key; key++) {
+			if (is_excluded(*group, *key))
+				continue;
+
+			if (!group_set) {
+				if (!WRITE_IF_SPACE(json, ptr, "%s\"%s\":{",
+						object_set ? "," : "",
+						*group)) {
+					l_strv_free(keys);
+					goto no_space;
+				}
+			}
+
+			object_set = true;
+
+			/*
+			 * We can cheat here a bit and always represent the
+			 * setting as a string since goint back to l_settings
+			 * we can always set by value rather than by type.
+			 */
+			if (!WRITE_IF_SPACE(json, ptr, "%s\"%s\":\"%s\"",
+						group_set ? ",": "", *key,
+						l_settings_get_value(settings,
+						*group, *key))) {
+				l_strv_free(keys);
+				goto no_space;
+			}
+
+			group_set = true;
+		}
+
+		l_strv_free(keys);
+
+		if (REMAINING(json, ptr) < 2) /* 2 for NULL terminator */
+			goto no_space;
+
+		if (group_set) {
+			ptr[0] = '}';
+			ptr += 1;
+		}
+	}
+
+	l_strv_free(groups);
+
+	if (REMAINING(json, ptr) < 2)
+		goto no_space;
+
+	return l_strdup(json);
+
+no_space:
+	l_strv_free(groups);
+	return NULL;
+}
+
 char *dpp_configuration_to_json(struct dpp_configuration *config)
 {
 	_auto_(l_free) char *pass_or_psk;
@@ -259,9 +418,11 @@ char *dpp_configuration_to_json(struct dpp_configuration *config)
 
 	return l_strdup_printf("{\"wi-fi_tech\":\"infra\","
 				"\"discovery\":{\"ssid\":\"%s\"},"
-				"\"cred\":{\"akm\":\"%s\",%s}}",
+				"\"cred\":{\"akm\":\"%s\",%s},"
+				"\"iwd_settings\":{%s}}",
 				ssid, dpp_akm_to_string(config->akm_suites),
-				pass_or_psk);
+				pass_or_psk,
+				config->extra_string ?: "");
 }
 
 struct dpp_configuration *dpp_configuration_new(
@@ -273,6 +434,7 @@ struct dpp_configuration *dpp_configuration_new(
 	_auto_(l_free) char *passphrase = NULL;
 	_auto_(l_free) char *psk = NULL;
 	size_t ssid_len = strlen(ssid);
+	bool exact_config;
 
 	if (!l_settings_has_group(settings, "Security"))
 		return NULL;
@@ -299,6 +461,10 @@ struct dpp_configuration *dpp_configuration_new(
 
 	config->akm_suites = akm_suite;
 
+	if (l_settings_get_bool(settings, "DeviceProvisioning", "ExactConfig",
+					&exact_config) && exact_config)
+		config->extra_string = dpp_settings_to_json(settings);
+
 	return config;
 }
 
@@ -309,6 +475,12 @@ void dpp_configuration_free(struct dpp_configuration *config)
 
 	if (config->psk)
 		l_free(config->psk);
+
+	if (config->extra_string)
+		l_free(config->extra_string);
+
+	if (config->extra_settings)
+		l_settings_free(config->extra_settings);
 
 	l_free(config);
 }
