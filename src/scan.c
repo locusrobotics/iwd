@@ -58,6 +58,10 @@ static double RANK_5G_FACTOR;
 static double RANK_6G_FACTOR;
 static uint32_t SCAN_MAX_INTERVAL;
 static uint32_t SCAN_INIT_INTERVAL;
+static uint32_t SCAN_LOW_UTILIZATION;
+static uint32_t SCAN_HIGH_UTILIZATION;
+static double RANK_HIGH_UTILIZATION_FACTOR = 0.8;
+static double RANK_LOW_UTILIZATION_FACTOR = 1.2;
 
 static struct l_queue *scan_contexts;
 
@@ -1504,7 +1508,8 @@ static struct scan_bss *scan_parse_attr_bss(struct l_genl_attr *attr,
 	size_t beacon_ies_len;
 
 	bss = l_new(struct scan_bss, 1);
-	bss->utilization = 127;
+	/* If the AP doesn't include BSS_LOAD the ranking won't be altered */
+	bss->utilization = SCAN_LOW_UTILIZATION;
 	bss->source_frame = SCAN_BSS_BEACON;
 
 	while (l_genl_attr_next(attr, &type, &len, &data)) {
@@ -1648,10 +1653,30 @@ static struct scan_bss *scan_parse_result(struct l_genl_msg *msg,
 	return bss;
 }
 
+static double scan_find_utilization_factor(uint8_t utilization)
+{
+	double factor = 1;
+
+	if (utilization > SCAN_HIGH_UTILIZATION) {
+		if (L_WARN_ON(!util_linear_map(utilization,
+						SCAN_HIGH_UTILIZATION,
+						255, 1,
+						RANK_HIGH_UTILIZATION_FACTOR,
+						&factor)))
+			return 1;
+	} else if (utilization < SCAN_LOW_UTILIZATION) {
+		if (L_WARN_ON(!util_linear_map(utilization, 0,
+						SCAN_LOW_UTILIZATION,
+						RANK_LOW_UTILIZATION_FACTOR,
+						1, &factor)))
+			return 1;
+	}
+
+	return factor;
+}
+
 static void scan_bss_compute_rank(struct scan_bss *bss)
 {
-	static const double RANK_HIGH_UTILIZATION_FACTOR = 0.8;
-	static const double RANK_LOW_UTILIZATION_FACTOR = 1.2;
 	double rank;
 	uint32_t irank;
 	/*
@@ -1673,10 +1698,7 @@ static void scan_bss_compute_rank(struct scan_bss *bss)
 		rank *= RANK_6G_FACTOR;
 
 	/* Rank loaded APs lower and lightly loaded APs higher */
-	if (bss->utilization >= 192)
-		rank *= RANK_HIGH_UTILIZATION_FACTOR;
-	else if (bss->utilization <= 63)
-		rank *= RANK_LOW_UTILIZATION_FACTOR;
+	rank *= scan_find_utilization_factor(bss->utilization);
 
 	irank = rank;
 
@@ -1696,7 +1718,8 @@ struct scan_bss *scan_bss_new_from_probe_req(const struct mmpdu_header *mpdu,
 
 	bss = l_new(struct scan_bss, 1);
 	memcpy(bss->addr, mpdu->address_2, 6);
-	bss->utilization = 127;
+	/* If the AP doesn't include BSS_LOAD the ranking won't be altered */
+	bss->utilization = SCAN_LOW_UTILIZATION;
 	bss->source_frame = SCAN_BSS_PROBE_REQ;
 	bss->frequency = frequency;
 	bss->signal_strength = rssi;
@@ -2422,6 +2445,22 @@ static int scan_init(void)
 
 	if (SCAN_MAX_INTERVAL > UINT16_MAX)
 		SCAN_MAX_INTERVAL = UINT16_MAX;
+
+	if (!l_settings_get_uint(config, "Rank ", "LowUtilizationThreshold",
+				&SCAN_LOW_UTILIZATION))
+		SCAN_LOW_UTILIZATION = 63;
+
+	if (SCAN_LOW_UTILIZATION > UINT8_MAX)
+		SCAN_LOW_UTILIZATION = UINT8_MAX;
+
+	if (!l_settings_get_uint(config, "Rank", "HighUtilizationThreshold",
+				&SCAN_HIGH_UTILIZATION))
+		SCAN_HIGH_UTILIZATION = 192;
+
+	if (SCAN_HIGH_UTILIZATION > UINT8_MAX)
+		SCAN_HIGH_UTILIZATION = UINT8_MAX;
+
+	L_WARN_ON(SCAN_HIGH_UTILIZATION < SCAN_LOW_UTILIZATION);
 
 	return 0;
 }
