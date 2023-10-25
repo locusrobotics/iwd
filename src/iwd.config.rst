@@ -322,6 +322,20 @@ autoconnect purposes.
        A value of 0.0 will disable the 6GHz band and prevent scanning or
        connecting on those frequencies.
 
+   * - LowUtilizationThreshold
+     - Values: unsigned int value (default: **63**)
+
+       The maximum AP utilization for which a benefitial ranking will be applied
+       to the scan result. Any BSS utilization below this value will be given an
+       increased rank.
+
+   * - HighUtilizationThreshold
+     - Values: unsigned int value (default: **215**)
+
+       The minimum AP utilization for which a negative ranking will be applied
+       to the scan result. Any BSS utilization above this value will be given a
+       decreased rank.
+
 Scan
 ----
 
