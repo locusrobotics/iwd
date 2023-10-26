@@ -2448,14 +2448,14 @@ static int scan_init(void)
 
 	if (!l_settings_get_uint(config, "Rank ", "LowUtilizationThreshold",
 				&SCAN_LOW_UTILIZATION))
-		SCAN_LOW_UTILIZATION = 63;
+		SCAN_LOW_UTILIZATION = 30;
 
 	if (SCAN_LOW_UTILIZATION > UINT8_MAX)
 		SCAN_LOW_UTILIZATION = UINT8_MAX;
 
 	if (!l_settings_get_uint(config, "Rank", "HighUtilizationThreshold",
 				&SCAN_HIGH_UTILIZATION))
-		SCAN_HIGH_UTILIZATION = 192;
+		SCAN_HIGH_UTILIZATION = 60;
 
 	if (SCAN_HIGH_UTILIZATION > UINT8_MAX)
 		SCAN_HIGH_UTILIZATION = UINT8_MAX;
