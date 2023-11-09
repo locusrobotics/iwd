@@ -810,10 +810,15 @@ static void dpp_write_config(struct dpp_configuration *config,
 				struct network *network)
 {
 	char ssid[33];
-	_auto_(l_settings_free) struct l_settings *settings = l_settings_new();
+	_auto_(l_settings_free) struct l_settings *settings = NULL;
 	_auto_(l_free) char *path;
 	_auto_(l_free) uint8_t *psk = NULL;
 	size_t psk_len;
+
+	if (config->extra_settings)
+		settings = l_settings_clone(config->extra_settings);
+	else
+		settings = l_settings_new();
 
 	memcpy(ssid, config->ssid, config->ssid_len);
 	ssid[config->ssid_len] = '\0';
