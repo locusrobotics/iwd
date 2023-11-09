@@ -426,6 +426,7 @@ class QemuRunner(RunnerAbstract):
 			'-smp', '2',
 			'-append',
 			'console=ttyS0,115200n8 earlyprintk=serial \
+				ath11k.debug_mask=0x16 \
 				rootfstype=9p root=/dev/root \
 				rootflags=trans=virtio \
 				acpi=off pci=noacpi %s ro \
