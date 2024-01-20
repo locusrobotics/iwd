@@ -5927,8 +5927,10 @@ static void netdev_initial_up_cb(int error, uint16_t type, const void *data,
 		l_error("Error bringing interface %i up: %s", netdev->index,
 			strerror(-error));
 
-		if (error != -ERFKILL)
+		if (error != -ERFKILL) {
+			exit(1);
 			return;
+		}
 	}
 
 	l_rtnl_set_linkmode_and_operstate(rtnl, netdev->index,
