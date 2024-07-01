@@ -416,6 +416,22 @@ static struct l_genl_msg *scan_build_cmd(struct scan_context *sc,
 
 	flags |= NL80211_SCAN_FLAG_COLOCATED_6GHZ;
 
+	if (wiphy_has_ext_feature(sc->wiphy,
+				NL80211_EXT_FEATURE_OCE_PROBE_REQ_HIGH_TX_RATE))
+		flags |= NL80211_SCAN_FLAG_OCE_PROBE_REQ_HIGH_TX_RATE;
+
+	if (wiphy_has_ext_feature(sc->wiphy,
+			NL80211_EXT_FEATURE_OCE_PROBE_REQ_DEFERRAL_SUPPRESSION))
+		flags |= NL80211_SCAN_FLAG_OCE_PROBE_REQ_DEFERRAL_SUPPRESSION;
+
+	if (wiphy_has_ext_feature(sc->wiphy,
+				NL80211_EXT_FEATURE_ACCEPT_BCAST_PROBE_RESP))
+		flags |= NL80211_SCAN_FLAG_ACCEPT_BCAST_PROBE_RESP;
+
+	if (wiphy_has_ext_feature(sc->wiphy,
+				NL80211_EXT_FEATURE_FILS_MAX_CHANNEL_TIME))
+		flags |= NL80211_SCAN_FLAG_FILS_MAX_CHANNEL_TIME;
+
 	if (flags)
 		l_genl_msg_append_attr(msg, NL80211_ATTR_SCAN_FLAGS, 4, &flags);
 
