@@ -221,3 +221,5 @@ bool netdev_station_watch_remove(struct netdev *netdev, uint32_t id);
 struct netdev *netdev_create_from_genl(struct l_genl_msg *msg,
 					const uint8_t *set_mac);
 bool netdev_destroy(struct netdev *netdev);
+
+void __netdev_deauthenticate(struct netdev *netdev, uint16_t reason);

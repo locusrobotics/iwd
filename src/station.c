@@ -2381,6 +2381,8 @@ try_next:
 		station_transition_start(station);
 		break;
 	case 0:
+		__netdev_deauthenticate(station->netdev, 8);
+
 		ret = netdev_ft_reassociate(station->netdev, bss,
 					station->connected_bss,
 					station_netdev_event,

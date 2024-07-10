@@ -882,6 +882,32 @@ static void netdev_disconnect_and_fail_connection(struct netdev *netdev,
 	netdev_send_and_fail_connection(netdev, result, status_code, msg);
 }
 
+static void netdev_send_deauth_cb(struct l_genl_msg *msg, void *user_data)
+{
+	int err = l_genl_msg_get_error(msg);
+
+	if (err < 0)
+		l_warn("error sending deauth frame (%d)", err);
+}
+
+void __netdev_deauthenticate(struct netdev *netdev, uint16_t reason)
+{
+	struct iovec iov;
+	struct l_genl_msg *msg;
+	uint16_t le_reason;
+
+	l_put_le16(reason, &le_reason);
+
+	iov.iov_base = &le_reason;
+	iov.iov_len = 2;
+
+	msg = nl80211_build_cmd_frame(netdev->index, 0x00c0, netdev->addr,
+					netdev->handshake->aa,
+					netdev->frequency,
+					&iov, 1);
+	l_genl_family_send(nl80211, msg, netdev_send_deauth_cb, NULL, NULL);
+}
+
 static void netdev_deauth_and_fail_connection(struct netdev *netdev,
 						enum netdev_result result,
 						uint16_t status_code)
