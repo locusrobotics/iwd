@@ -1831,7 +1831,7 @@ static uint32_t station_freq_from_neighbor_report(const uint8_t *country,
 		 */
 		if (info->channel_num >= 1 && info->channel_num <= 14)
 			band = BAND_FREQ_2_4_GHZ;
-		else if (info->channel_num >= 36 && info->channel_num <= 169)
+		else if (info->channel_num >= 32 && info->channel_num <= 199)
 			band = BAND_FREQ_5_GHZ;
 		else {
 			l_debug("Ignored: 0 oper class with an unusual "
