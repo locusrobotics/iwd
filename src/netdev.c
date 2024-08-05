@@ -4448,17 +4448,30 @@ static void netdev_neighbor_report_timeout(struct l_timeout *timeout,
 int netdev_neighbor_report_req(struct netdev *netdev,
 				netdev_neighbor_report_cb_t cb)
 {
+	struct iovec iov[2];
+
 	const uint8_t action_frame[] = {
 		0x05, /* Category: Radio Measurement */
 		0x04, /* Radio Measurement Action: Neighbor Report Request */
 		0x01, /* Dialog Token: a non-zero value (unused) */
 	};
 
+	uint8_t ie_ssid[2 + netdev->handshake->ssid_len];
+
+	ie_ssid[0] = IE_TYPE_SSID;
+	ie_ssid[1] = netdev->handshake->ssid_len;
+	memcpy(ie_ssid + 2, netdev->handshake->ssid, netdev->handshake->ssid_len);
+
 	if (netdev->neighbor_report_cb || !netdev->connected)
 		return -EBUSY;
 
-	if (!netdev_send_action_frame(netdev, netdev->handshake->aa,
-					action_frame, sizeof(action_frame),
+	iov[0].iov_base = (void *) action_frame;
+	iov[0].iov_len = sizeof(action_frame);
+	iov[1].iov_base = ie_ssid;
+	iov[1].iov_len = 2 + netdev->handshake->ssid_len;
+
+	if (!netdev_send_action_framev(netdev, netdev->handshake->aa,
+					iov, 2,
 					netdev->frequency,
 					netdev_neighbor_report_req_cb,
 					netdev))
