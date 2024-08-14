@@ -2380,6 +2380,38 @@ static void station_preauthenticate_cb(struct netdev *netdev,
 	}
 }
 
+static void station_transition_reassoc_delay(struct l_timeout *timeout,
+						void *user_data)
+{
+	struct station *station = user_data;
+	_auto_(l_free) struct roam_bss *rbss = l_queue_pop_head(
+							station->roam_bss_list);
+	struct scan_bss *bss;
+	int ret;
+
+	/* Very unlikely, but the BSS could have gone away */
+	bss = network_bss_find_by_addr(station->connected_network, rbss->addr);
+	if (!bss) {
+		station_disassociated(station);
+		return;
+	}
+
+	l_debug("TESTING: Send reassociation");
+
+	ret = netdev_ft_reassociate(station->netdev, bss,
+					station->connected_bss,
+					station_netdev_event,
+					station_reassociate_cb, station);
+	if (ret < 0) {
+		station_disassociated(station);
+		return;
+	}
+
+	station->connected_bss = bss;
+	station->preparing_roam = false;
+	station_enter_state(station, STATION_STATE_FT_ROAMING);
+}
+
 static void station_transition_start(struct station *station);
 
 static bool station_ft_work_ready(struct wiphy_radio_work_item *item)
@@ -2429,16 +2461,9 @@ try_next:
 		station_transition_start(station);
 		break;
 	case 0:
-		ret = netdev_ft_reassociate(station->netdev, bss,
-					station->connected_bss,
-					station_netdev_event,
-					station_reassociate_cb, station);
-		if (ret < 0)
-			goto disassociate;
-
-		station->connected_bss = bss;
-		station->preparing_roam = false;
-		station_enter_state(station, STATION_STATE_FT_ROAMING);
+		l_debug("TESTING: Delay reassociation");
+		l_queue_push_head(station->roam_bss_list, l_steal_ptr(rbss));
+		l_timeout_create(3, station_transition_reassoc_delay, station, NULL);
 
 		break;
 	case -EINVAL:
@@ -2447,7 +2472,6 @@ try_next:
 		 * rederived the handshake keys we can't do anything but
 		 * disconnect.
 		 */
-disassociate:
 		station_disassociated(station);
 		break;
 	default:
