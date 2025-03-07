@@ -81,7 +81,8 @@ static bool check_if_expired(void *data, void *user_data)
 	uint64_t now = l_get_u64(user_data);
 
 	if (l_time_after(now, entry->expire_time)) {
-		l_debug("Removing entry "MAC" on prune", MAC_STR(entry->addr));
+		l_debug("Removing entry "MAC" on prune, reason=%u",
+			MAC_STR(entry->addr), entry->reason);
 		l_free(entry);
 		return true;
 	}
@@ -162,6 +163,9 @@ void blacklist_add_bss(const uint8_t *addr, enum blacklist_reason reason)
 
 		entry->expire_time = l_time_offset(entry->added_time, offset);
 
+		l_debug("increasing blacklist time for "MAC" reason=%u",
+				MAC_STR(addr), reason);
+
 		return;
 	}
 
@@ -173,6 +177,9 @@ void blacklist_add_bss(const uint8_t *addr, enum blacklist_reason reason)
 	memcpy(entry->addr, addr, 6);
 
 	l_queue_push_tail(blacklist, entry);
+
+	l_debug("adding new blacklist entry for "MAC" reason=%u",
+				MAC_STR(addr), reason);
 }
 
 bool blacklist_contains_bss(const uint8_t *addr, enum blacklist_reason reason)
