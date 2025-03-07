@@ -468,11 +468,30 @@ static int bss_signal_strength_compare(const void *a, const void *b, void *user)
 	return (bss->signal_strength > new_bss->signal_strength) ? 1 : -1;
 }
 
+static const char *group_to_str(uint32_t group)
+{
+	static char str[35] = {0};
+	int pos = 0;
+
+	if (test_bit(&group, ABOVE_THRESHOLD_BIT))
+		pos = sprintf(str, "%s", "above threshold");
+	else
+		pos = sprintf(str, "%s", "below threshold");
+
+	if (!test_bit(&group, NOT_BLACKLISTED_BIT))
+		sprintf(str + pos, " + %s", "roam blacklisted");
+
+	return str;
+}
+
 static void station_print_scan_bss(const struct scan_bss *bss)
 {
 	uint32_t kbps100 = DIV_ROUND_CLOSEST(bss->data_rate, 100000);
 	char optional[64] = {0};
 	char *ptr = optional;
+	uint32_t group = evaluate_bss_group_rank(bss->addr, bss->frequency,
+							bss->signal_strength,
+							bss->rank);
 
 	if (bss->have_snr)
 		ptr += sprintf(ptr, ", snr: %d", bss->snr);
@@ -482,10 +501,11 @@ static void station_print_scan_bss(const struct scan_bss *bss)
 				bss->utilization, bss->sta_count);
 
 	l_debug("Processing BSS '%s' with SSID: %s, freq: %u, rank: %u, "
-			"strength: %i, data_rate: %u.%u%s",
+			"group: %s, strength: %i, data_rate: %u.%u%s",
 			util_address_to_string(bss->addr),
 			util_ssid_to_utf8(bss->ssid_len, bss->ssid),
-			bss->frequency, bss->rank, bss->signal_strength,
+			bss->frequency, bss->rank, group_to_str(group),
+			bss->signal_strength,
 			kbps100 / 10, kbps100 % 10,
 			optional);
 }
@@ -2845,6 +2865,25 @@ static void station_update_roam_bss(struct station *station,
 		scan_bss_free(old);
 }
 
+static void print_roam_list(struct l_queue *list)
+{
+	const struct l_queue_entry *e;
+
+	l_debug("roaming candidates:");
+
+	for (e = l_queue_get_entries(list); e; e = e->next) {
+		const struct roam_bss *bss = e->data;
+		uint32_t group = evaluate_bss_group_rank(bss->addr,
+							5000,
+							bss->signal_strength,
+							bss->rank);
+
+		l_debug("roam candiate: " MAC ", group: %s, "
+			"signal: %d, rank: %u", MAC_STR(bss->addr),
+			group_to_str(group), bss->signal_strength, bss->rank);
+	}
+}
+
 static bool station_roam_scan_notify(int err, struct l_queue *bss_list,
 					const struct scan_freq_set *freqs,
 					void *userdata)
@@ -2975,6 +3014,8 @@ next:
 		station_debug_event(station, "no-roam-candidates");
 		goto fail;
 	}
+
+	print_roam_list(station->roam_bss_list);
 
 	station_transition_start(station);
 
