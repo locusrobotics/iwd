@@ -637,6 +637,13 @@ struct scan_freq_set *scan_freq_set_clone(const struct scan_freq_set *set,
 	return new;
 }
 
+uint32_t scan_freq_set_length(const struct scan_freq_set *set)
+{
+	return __builtin_popcount(set->channels_2ghz) +
+			l_uintset_size(set->channels_5ghz) +
+			l_uintset_size(set->channels_6ghz);
+}
+
 /* First 64 entries calculated by 1 / pow(n, 0.3) for n >= 1 */
 static const double rankmod_table[] = {
 	1.0000000000, 0.8122523964, 0.7192230933, 0.6597539554,
