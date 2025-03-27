@@ -3266,6 +3266,8 @@ static void station_ap_directed_roam(struct station *station,
 	uint8_t req_mode;
 	uint16_t dtimer;
 	uint8_t valid_interval;
+	struct scan_freq_set *freq_set = NULL;
+	int r;
 	bool can_roam = !station_cannot_roam(station);
 
 	l_debug("ifindex: %u", netdev_get_ifindex(station->netdev));
@@ -3384,15 +3386,37 @@ static void station_ap_directed_roam(struct station *station,
 	l_timeout_remove(station->roam_trigger_timeout);
 	station->roam_trigger_timeout = NULL;
 
-	if (req_mode & WNM_REQUEST_MODE_PREFERRED_CANDIDATE_LIST) {
-		l_debug("roam: AP sent a preferred candidate list");
-		station_neighbor_report_cb(station->netdev, 0, body + pos,
-				body_len - pos, station);
-	} else {
+	if (!(req_mode & WNM_REQUEST_MODE_PREFERRED_CANDIDATE_LIST)) {
 		l_debug("roam: AP did not include a preferred candidate list");
-		if (station_roam_scan(station, NULL) < 0)
-			station_roam_failed(station);
+
+		r = station_roam_scan(station, NULL);
+		goto done;
 	}
+
+	l_debug("roam: AP sent a preferred candidate list");
+	parse_neighbor_report(station, body + pos, body_len - pos, &freq_set);
+
+	/*
+	 * If the BSS sent a sparse list of candidates request a full neighbor
+	 * report instead.
+	 */
+	if (scan_freq_set_length(freq_set) < 5 &&
+			station->connected_bss->cap_rm_neighbor_report) {
+		l_debug("AP sent sparse candidate list, requesting "
+			"neighbor report");
+		r = netdev_neighbor_report_req(station->netdev,
+					station_neighbor_report_cb);
+		goto done;
+	}
+
+	r = station_roam_scan(station, freq_set);
+
+done:
+	if (freq_set)
+		scan_freq_set_free(freq_set);
+
+	if (r < 0)
+		station_roam_failed(station);
 
 	return;
 
