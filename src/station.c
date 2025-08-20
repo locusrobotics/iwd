@@ -3423,7 +3423,7 @@ static void station_ap_directed_roam(struct station *station,
 	 * If the BSS sent a sparse list of candidates request a full neighbor
 	 * report instead.
 	 */
-	if (scan_freq_set_length(freq_set) < 5 &&
+	if (freq_set && scan_freq_set_length(freq_set) < 5 &&
 			station->connected_bss->cap_rm_neighbor_report) {
 		l_debug("AP sent sparse candidate list, requesting "
 			"neighbor report");
