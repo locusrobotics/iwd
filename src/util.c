@@ -348,6 +348,16 @@ struct scan_freq_set {
 	struct l_uintset *channels_6ghz;
 };
 
+static void print_channel(uint32_t channel, void *user_data)
+{
+	l_debug("    %u", channel);
+}
+
+void scan_freq_set_print(const struct scan_freq_set *freqs)
+{
+	scan_freq_set_foreach(freqs, print_channel, NULL);
+}
+
 struct scan_freq_set *scan_freq_set_new(void)
 {
 	struct scan_freq_set *ret = l_new(struct scan_freq_set, 1);

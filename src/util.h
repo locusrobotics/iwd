@@ -120,6 +120,7 @@ bool util_linear_map(double value, double a_start, double a_end,
 typedef void (*scan_freq_set_func_t)(uint32_t freq, void *userdata);
 
 struct scan_freq_set *scan_freq_set_new(void);
+void scan_freq_set_print(const struct scan_freq_set *freqs);
 void scan_freq_set_free(struct scan_freq_set *freqs);
 bool scan_freq_set_add(struct scan_freq_set *freqs, uint32_t freq);
 bool scan_freq_set_remove(struct scan_freq_set *freqs, uint32_t freq);

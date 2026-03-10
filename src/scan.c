@@ -701,6 +701,16 @@ static int insert_by_priority(const void *a, const void *b, void *user_data)
 	return -1;
 }
 
+
+static void print_scan_parameters(const struct scan_parameters *params)
+{
+	if (params->freqs) {
+		l_debug("Scanning channels:");
+		scan_freq_set_print(params->freqs);
+	}
+}
+
+
 static uint32_t scan_common(uint64_t wdev_id, bool passive,
 				const struct scan_parameters *params,
 				int priority,
@@ -715,6 +725,8 @@ static uint32_t scan_common(uint64_t wdev_id, bool passive,
 
 	if (!sc)
 		return 0;
+
+	print_scan_parameters(params);
 
 	sr = scan_request_new(sc, passive, trigger, notify, userdata, destroy);
 
