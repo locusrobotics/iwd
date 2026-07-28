@@ -69,6 +69,8 @@ struct eap_state {
 	unsigned int method_req_count;
 
 	bool discard_success_and_failure:1;
+
+	uint32_t akm_suite;
 };
 
 struct eap_state *eap_new(eap_tx_packet_func_t tx_packet,
@@ -848,6 +850,16 @@ void eap_set_peer_id(struct eap_state *eap, const char *id)
 const char *eap_get_peer_id(struct eap_state *eap)
 {
 	return eap->peer_id;
+}
+
+void eap_set_akm_suite(struct eap_state *eap, uint32_t akm_suite)
+{
+	eap->akm_suite = akm_suite;
+}
+
+uint32_t eap_get_akm_suite(struct eap_state *eap)
+{
+	return eap->akm_suite;
 }
 
 void eap_set_data(struct eap_state *eap, void *data)
