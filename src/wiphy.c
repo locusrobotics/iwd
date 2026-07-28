@@ -319,6 +319,25 @@ enum ie_rsn_akm_suite wiphy_select_akm(struct wiphy *wiphy,
 				wiphy->support_cmds_auth_assoc)
 			return IE_RSN_AKM_SUITE_FT_OVER_8021X;
 
+		/*
+		 * Prefer Suite B 192-bit if the AP advertises it, the AP's
+		 * pairwise cipher is GCMP-256 and the device supports it.
+		 */
+		if ((info->akm_suites & IE_RSN_AKM_SUITE_8021X_SUITE_B_SHA384) &&
+				(info->pairwise_ciphers &
+					IE_RSN_CIPHER_SUITE_GCMP_256) &&
+				(wiphy->supported_ciphers &
+					IE_RSN_CIPHER_SUITE_GCMP_256))
+			return IE_RSN_AKM_SUITE_8021X_SUITE_B_SHA384;
+
+		/* Suite B 128-bit requires GCMP pairwise cipher */
+		if ((info->akm_suites & IE_RSN_AKM_SUITE_8021X_SUITE_B_SHA256) &&
+				(info->pairwise_ciphers &
+					IE_RSN_CIPHER_SUITE_GCMP) &&
+				(wiphy->supported_ciphers &
+					IE_RSN_CIPHER_SUITE_GCMP))
+			return IE_RSN_AKM_SUITE_8021X_SUITE_B_SHA256;
+
 		if (info->akm_suites & IE_RSN_AKM_SUITE_8021X_SHA256)
 			return IE_RSN_AKM_SUITE_8021X_SHA256;
 
