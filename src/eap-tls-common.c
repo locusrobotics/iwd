@@ -34,6 +34,7 @@
 #include "src/eap.h"
 #include "src/eap-private.h"
 #include "src/eap-tls-common.h"
+#include "src/ie.h"
 
 struct databuf {
 	uint8_t *data;
@@ -705,6 +706,35 @@ static bool eap_tls_tunnel_init(struct eap_state *eap)
 				eap_tls_session_cache_update, NULL);
 
 start:
+	/*
+	 * Suite B networks require specific TLS cipher suites and a minimum
+	 * of TLS 1.2 (RFC 6460).  Restrict the TLS session accordingly so
+	 * a downgrade to a weaker suite is not possible.
+	 */
+	switch (eap_get_akm_suite(eap)) {
+	case IE_RSN_AKM_SUITE_8021X_SUITE_B_SHA384: {
+		static const char * const suite_b_192[] = {
+			"TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
+			NULL
+		};
+		l_tls_set_version_range(eap_tls->tunnel, L_TLS_V12, L_TLS_V12);
+		l_tls_set_cipher_suites(eap_tls->tunnel, (const char **) suite_b_192);
+		break;
+	}
+	case IE_RSN_AKM_SUITE_8021X_SUITE_B_SHA256: {
+		static const char * const suite_b_128[] = {
+			"TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+			"TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
+			NULL
+		};
+		l_tls_set_version_range(eap_tls->tunnel, L_TLS_V12, L_TLS_V12);
+		l_tls_set_cipher_suites(eap_tls->tunnel, (const char **) suite_b_128);
+		break;
+	}
+	default:
+		break;
+	}
+
 	if (!l_tls_start(eap_tls->tunnel)) {
 		l_error("%s: Failed to start the TLS client",
 						eap_get_method_name(eap));
