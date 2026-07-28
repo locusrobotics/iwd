@@ -713,8 +713,15 @@ start:
 	 */
 	switch (eap_get_akm_suite(eap)) {
 	case IE_RSN_AKM_SUITE_8021X_SUITE_B_SHA384: {
+		/*
+		 * RFC 6460 mandates TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
+		 * for Suite B 192-bit.  TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+		 * is included as a fallback until ELL gains ECDSA signing
+		 * support for TLS client certificate authentication.
+		 */
 		static const char * const suite_b_192[] = {
 			"TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
+			"TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
 			NULL
 		};
 		l_tls_set_version_range(eap_tls->tunnel, L_TLS_V12, L_TLS_V12);

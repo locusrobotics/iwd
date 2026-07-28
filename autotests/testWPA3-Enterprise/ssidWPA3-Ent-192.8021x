@@ -1,9 +1,9 @@
 [Security]
 EAP-Method=TLS
-EAP-TLS-CACert=/tmp/certs/cert-ca-p384.pem
-EAP-TLS-ClientCert=/tmp/certs/cert-client-p384.pem
-EAP-TLS-ClientKey=/tmp/certs/cert-client-key-p384.pem
-EAP-Identity=tls-suite-b@example.com
+EAP-TLS-CACert=/tmp/certs/cert-ca.pem
+EAP-TLS-ClientCert=/tmp/certs/cert-client.pem
+EAP-TLS-ClientKey=/tmp/certs/cert-client-key-pkcs8.pem
+EAP-Identity=tls@example.com
 
 [Settings]
 AutoConnect=False
