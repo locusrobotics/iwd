@@ -2851,6 +2851,7 @@ bool eapol_start(struct eapol_sm *sm)
 
 		eap_set_key_material_func(sm->eap, eapol_eap_results_cb);
 		eap_set_event_func(sm->eap, eapol_eap_event_cb);
+		eap_set_akm_suite(sm->eap, sm->handshake->akm_suite);
 
 		network_id = l_util_hexstring(sm->handshake->ssid,
 						sm->handshake->ssid_len);
