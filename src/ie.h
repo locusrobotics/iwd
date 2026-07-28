@@ -396,7 +396,9 @@ static inline bool IE_AKM_IS_8021X(uint32_t akm)
 	return akm & (IE_RSN_AKM_SUITE_8021X |
 			IE_RSN_AKM_SUITE_FT_OVER_8021X |
 			IE_RSN_AKM_SUITE_8021X_SHA256 |
-			IE_RSN_AKM_SUITE_FT_OVER_8021X_SHA384);
+			IE_RSN_AKM_SUITE_FT_OVER_8021X_SHA384 |
+			IE_RSN_AKM_SUITE_8021X_SUITE_B_SHA256 |
+			IE_RSN_AKM_SUITE_8021X_SUITE_B_SHA384);
 }
 
 static inline bool IE_CIPHER_IS_GCMP_CCMP(uint32_t cipher_suite)
@@ -651,6 +653,7 @@ int ie_parse_rsne_from_data(const uint8_t *data, size_t len,
 				struct ie_rsn_info *info);
 bool ie_build_rsne(const struct ie_rsn_info *info, uint8_t *to);
 bool ie_rsne_is_wpa3_personal(const struct ie_rsn_info *info);
+bool ie_rsne_is_wpa3_enterprise(const struct ie_rsn_info *info);
 
 int ie_parse_wpa(struct ie_tlv_iter *iter, struct ie_rsn_info *out_info);
 int ie_parse_wpa_from_data(const uint8_t *data, size_t len,

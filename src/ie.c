@@ -1347,6 +1347,35 @@ bool ie_rsne_is_wpa3_personal(const struct ie_rsn_info *info)
 	return is_transition || info->mfpr;
 }
 
+bool ie_rsne_is_wpa3_enterprise(const struct ie_rsn_info *info)
+{
+	/*
+	 * WPA3 Specification, Version 3
+	 *
+	 * Section 3.5 WPA3-Enterprise 192-bit Security Mode:
+	 * - AKM suite 00-0F-AC:12 (WPA-EAP-SUITE-B-192)
+	 * - MFPC = 1, MFPR = 1
+	 *
+	 * Section 3.3 WPA3-Enterprise only Mode:
+	 * - At least AKM suite selector 00-0F-AC:5 (WPA-EAP-SHA256)
+	 * - MFPC = 1, MFPR = 1
+	 *
+	 * Section 3.4 WPA3-Enterprise transition Mode:
+	 * - AKM suites 00-0F-AC:1 and 00-0F-AC:5 both present
+	 * - MFPC = 1, MFPR = 0
+	 */
+	if (info->akm_suites & IE_RSN_AKM_SUITE_8021X_SUITE_B_SHA384)
+		return info->mfpr;
+
+	if (!(info->akm_suites & IE_RSN_AKM_SUITE_8021X_SHA256))
+		return false;
+
+	if (!info->mfpc)
+		return false;
+
+	return true;
+}
+
 bool ie_build_osen(const struct ie_rsn_info *info, uint8_t *to)
 {
 	unsigned int pos;
