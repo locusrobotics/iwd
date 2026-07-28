@@ -473,7 +473,7 @@ static bool handshake_get_key_sizes(struct handshake_state *s, size_t *ptk_size,
 	 * 16 and 16 respectively.
 	 */
 	switch (s->akm_suite) {
-	case IE_RSN_AKM_SUITE_8021X_SUITE_B_SHA256:
+	case IE_RSN_AKM_SUITE_8021X_SUITE_B_SHA384:
 	case IE_RSN_AKM_SUITE_FT_OVER_8021X_SHA384:
 		kck = 24;
 		kek = 32;
