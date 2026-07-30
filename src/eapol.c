@@ -112,6 +112,7 @@ bool eapol_calculate_mic(enum ie_rsn_akm_suite akm, const uint8_t *kck,
 			return cmac_aes(kck, 16, frame, frame_len,
 						mic, mic_len);
 		case IE_RSN_AKM_SUITE_FT_OVER_8021X_SHA384:
+		case IE_RSN_AKM_SUITE_8021X_SUITE_B_SHA384:
 			return hmac_sha384(kck, 24, frame, frame_len,
 						mic, mic_len);
 		case IE_RSN_AKM_SUITE_OWE:
@@ -169,6 +170,7 @@ bool eapol_verify_mic(enum ie_rsn_akm_suite akm, const uint8_t *kck,
 			checksum = l_checksum_new_cmac_aes(kck, 16);
 			break;
 		case IE_RSN_AKM_SUITE_FT_OVER_8021X_SHA384:
+		case IE_RSN_AKM_SUITE_8021X_SUITE_B_SHA384:
 			checksum = l_checksum_new_hmac(L_CHECKSUM_SHA384,
 							kck, 24);
 			break;
@@ -279,6 +281,7 @@ uint8_t *eapol_decrypt_key_data(enum ie_rsn_akm_suite akm, const uint8_t *kek,
 		case IE_RSN_AKM_SUITE_OWE:
 		case IE_RSN_AKM_SUITE_OSEN:
 		case IE_RSN_AKM_SUITE_FT_OVER_8021X_SHA384:
+		case IE_RSN_AKM_SUITE_8021X_SUITE_B_SHA384:
 			if (key_data_len < 24 || key_data_len % 8)
 				return NULL;
 
@@ -325,6 +328,7 @@ uint8_t *eapol_decrypt_key_data(enum ie_rsn_akm_suite akm, const uint8_t *kek,
 		switch (akm) {
 		case IE_RSN_AKM_SUITE_OWE:
 		case IE_RSN_AKM_SUITE_FT_OVER_8021X_SHA384:
+		case IE_RSN_AKM_SUITE_8021X_SUITE_B_SHA384:
 			switch (mic_len) {
 			case 16:
 				kek_len = 16;

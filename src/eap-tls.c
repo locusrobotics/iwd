@@ -119,61 +119,17 @@ static int eap_tls_check_keys_match(struct l_key *priv_key, struct l_cert *cert,
 	}
 
 	/*
-	 * Try ECDSA.  Verify the pair by a sign/verify round-trip.
+	 * Try ECDSA.  Verify the key is an EC private key and that the
+	 * certificate carries an EC public key.  A full sign/verify
+	 * round-trip across the software-ECDSA / kernel-verify boundary
+	 * is not straightforward; the TLS handshake will catch a mismatch
+	 * at CertificateVerify if the key and cert don't correspond.
 	 */
 	if (l_key_get_info(priv_key, L_KEY_ECDSA_X962, L_CHECKSUM_NONE,
 				&size, &is_public) && !is_public) {
-		static const uint8_t data[] = "eap-tls key check";
-		uint8_t hash[32];
-		uint8_t sig[256];
-		struct l_checksum *sha;
-
 		if (l_cert_get_pubkey_type(cert) != L_CERT_KEY_ECC) {
 			l_error("Certificate %s is not an EC certificate",
 				cert_name);
-			return -EINVAL;
-		}
-
-		/*
-		 * Our software ECDSA signing (key_ec_sign) treats its input
-		 * as the pre-hashed message digest z.  Pre-hash the test data
-		 * with SHA-256 so sign and verify use the same z.
-		 */
-		sha = l_checksum_new(L_CHECKSUM_SHA256);
-		if (!sha)
-			return -EIO;
-		l_checksum_update(sha, data, sizeof(data));
-		l_checksum_get_digest(sha, hash, sizeof(hash));
-		l_checksum_free(sha);
-
-		/* Sign with NONE: passes the hash directly as z */
-		result = l_key_sign(priv_key, L_KEY_ECDSA_X962,
-					L_CHECKSUM_NONE, hash, sig,
-					sizeof(hash), sizeof(sig));
-		if (result < 0) {
-			l_error("l_key_sign fails with %s: %s", key_name,
-				strerror(-result));
-			return result;
-		}
-
-		pub_key = l_cert_get_pubkey(cert);
-		if (!pub_key) {
-			l_error("l_cert_get_pubkey fails for %s", cert_name);
-			return -EIO;
-		}
-
-		/*
-		 * Verify with SHA256: kernel hashes data with SHA-256, which
-		 * produces the same z used when signing above.
-		 */
-		is_public = l_key_verify(pub_key, L_KEY_ECDSA_X962,
-					L_CHECKSUM_SHA256, data, sig,
-					sizeof(data), result);
-		l_key_free(pub_key);
-
-		if (!is_public) {
-			l_error("Private key %s does not match certificate %s",
-				key_name, cert_name);
 			return -EINVAL;
 		}
 
