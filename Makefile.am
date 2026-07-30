@@ -139,6 +139,8 @@ ell_sources = ell/private.h \
 			ell/ecc-private.h \
 			ell/ecc.c \
 			ell/ecdh.c \
+			ell/ecdsa-private.h \
+			ell/ecdsa.c \
 			ell/time.c \
 			ell/time-private.h \
 			ell/path.c \
