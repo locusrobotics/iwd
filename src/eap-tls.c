@@ -70,51 +70,118 @@ static int eap_tls_check_keys_match(struct l_key *priv_key, struct l_cert *cert,
 	bool is_public;
 	size_t size;
 	ssize_t result;
-	uint8_t *encrypted, *decrypted;
 	struct l_key *pub_key;
 
-	if (!l_key_get_info(priv_key, L_KEY_RSA_PKCS1_V1_5, L_CHECKSUM_NONE,
-				&size, &is_public) || is_public) {
-		l_error("%s is not a private key or l_key_get_info fails",
-			key_name);
-		return -EINVAL;
+	/*
+	 * Try RSA first.  If the key is RSA, verify the pair by an
+	 * encrypt/decrypt round-trip.
+	 */
+	if (l_key_get_info(priv_key, L_KEY_RSA_PKCS1_V1_5, L_CHECKSUM_NONE,
+				&size, &is_public) && !is_public) {
+		uint8_t *encrypted, *decrypted;
+
+		size /= 8;
+		encrypted = alloca(size);
+		decrypted = alloca(size);
+
+		pub_key = l_cert_get_pubkey(cert);
+		if (!pub_key) {
+			l_error("l_cert_get_pubkey fails for %s", cert_name);
+			return -EIO;
+		}
+
+		result = l_key_encrypt(pub_key, L_KEY_RSA_PKCS1_V1_5,
+					L_CHECKSUM_NONE, "", encrypted, 1, size);
+		l_key_free(pub_key);
+
+		if (result != (ssize_t) size) {
+			l_error("l_key_encrypt fails with %s: %s", cert_name,
+				strerror(-result));
+			return result;
+		}
+
+		result = l_key_decrypt(priv_key, L_KEY_RSA_PKCS1_V1_5,
+					L_CHECKSUM_NONE, encrypted, decrypted,
+					size, size);
+		if (result < 0) {
+			l_error("l_key_decrypt fails with %s: %s", key_name,
+				strerror(-result));
+			return result;
+		}
+
+		if (result != 1 || decrypted[0] != 0) {
+			l_error("Private key %s does not match certificate %s",
+				key_name, cert_name);
+			return -EINVAL;
+		}
+
+		return 0;
 	}
 
-	size /= 8;
-	encrypted = alloca(size);
-	decrypted = alloca(size);
+	/*
+	 * Try ECDSA.  Verify the pair by a sign/verify round-trip.
+	 */
+	if (l_key_get_info(priv_key, L_KEY_ECDSA_X962, L_CHECKSUM_NONE,
+				&size, &is_public) && !is_public) {
+		static const uint8_t data[] = "eap-tls key check";
+		uint8_t hash[32];
+		uint8_t sig[256];
+		struct l_checksum *sha;
 
-	pub_key = l_cert_get_pubkey(cert);
-	if (!pub_key) {
-		l_error("l_cert_get_pubkey fails for %s", cert_name);
-		return -EIO;
+		if (l_cert_get_pubkey_type(cert) != L_CERT_KEY_ECC) {
+			l_error("Certificate %s is not an EC certificate",
+				cert_name);
+			return -EINVAL;
+		}
+
+		/*
+		 * Our software ECDSA signing (key_ec_sign) treats its input
+		 * as the pre-hashed message digest z.  Pre-hash the test data
+		 * with SHA-256 so sign and verify use the same z.
+		 */
+		sha = l_checksum_new(L_CHECKSUM_SHA256);
+		if (!sha)
+			return -EIO;
+		l_checksum_update(sha, data, sizeof(data));
+		l_checksum_get_digest(sha, hash, sizeof(hash));
+		l_checksum_free(sha);
+
+		/* Sign with NONE: passes the hash directly as z */
+		result = l_key_sign(priv_key, L_KEY_ECDSA_X962,
+					L_CHECKSUM_NONE, hash, sig,
+					sizeof(hash), sizeof(sig));
+		if (result < 0) {
+			l_error("l_key_sign fails with %s: %s", key_name,
+				strerror(-result));
+			return result;
+		}
+
+		pub_key = l_cert_get_pubkey(cert);
+		if (!pub_key) {
+			l_error("l_cert_get_pubkey fails for %s", cert_name);
+			return -EIO;
+		}
+
+		/*
+		 * Verify with SHA256: kernel hashes data with SHA-256, which
+		 * produces the same z used when signing above.
+		 */
+		is_public = l_key_verify(pub_key, L_KEY_ECDSA_X962,
+					L_CHECKSUM_SHA256, data, sig,
+					sizeof(data), result);
+		l_key_free(pub_key);
+
+		if (!is_public) {
+			l_error("Private key %s does not match certificate %s",
+				key_name, cert_name);
+			return -EINVAL;
+		}
+
+		return 0;
 	}
 
-	result = l_key_encrypt(pub_key, L_KEY_RSA_PKCS1_V1_5, L_CHECKSUM_NONE,
-				"", encrypted, 1, size);
-	l_key_free(pub_key);
-
-	if (result != (ssize_t) size) {
-		l_error("l_key_encrypt fails with %s: %s", cert_name,
-			strerror(-result));
-		return result;
-	}
-
-	result = l_key_decrypt(priv_key, L_KEY_RSA_PKCS1_V1_5, L_CHECKSUM_NONE,
-				encrypted, decrypted, size, size);
-	if (result < 0) {
-		l_error("l_key_decrypt fails with %s: %s", key_name,
-			strerror(-result));
-		return result;
-	}
-
-	if (result != 1 || decrypted[0] != 0) {
-		l_error("Private key %s does not match certificate %s", key_name,
-			cert_name);
-		return -EINVAL;
-	}
-
-	return 0;
+	l_error("%s is not a private key or l_key_get_info fails", key_name);
+	return -EINVAL;
 }
 
 static int eap_tls_settings_check(struct l_settings *settings,
