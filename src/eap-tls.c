@@ -73,71 +73,80 @@ static int eap_tls_check_keys_match(struct l_key *priv_key, struct l_cert *cert,
 	struct l_key *pub_key;
 
 	/*
-	 * Try RSA first.  If the key is RSA, verify the pair by an
-	 * encrypt/decrypt round-trip.
+	 * Dispatch on the certificate's public key type so we only attempt
+	 * the relevant validation path rather than trying both.
 	 */
-	if (l_key_get_info(priv_key, L_KEY_RSA_PKCS1_V1_5, L_CHECKSUM_NONE,
-				&size, &is_public) && !is_public) {
-		uint8_t *encrypted, *decrypted;
+	switch (l_cert_get_pubkey_type(cert)) {
+	case L_CERT_KEY_RSA:
+		if (!l_key_get_info(priv_key, L_KEY_RSA_PKCS1_V1_5,
+					L_CHECKSUM_NONE, &size, &is_public) ||
+				is_public) {
+			l_error("%s is not an RSA private key", key_name);
+			return -EINVAL;
+		}
 
 		size /= 8;
-		encrypted = alloca(size);
-		decrypted = alloca(size);
+		{
+			uint8_t *encrypted = alloca(size);
+			uint8_t *decrypted = alloca(size);
 
-		pub_key = l_cert_get_pubkey(cert);
-		if (!pub_key) {
-			l_error("l_cert_get_pubkey fails for %s", cert_name);
-			return -EIO;
+			pub_key = l_cert_get_pubkey(cert);
+			if (!pub_key) {
+				l_error("l_cert_get_pubkey fails for %s",
+					cert_name);
+				return -EIO;
+			}
+
+			result = l_key_encrypt(pub_key, L_KEY_RSA_PKCS1_V1_5,
+						L_CHECKSUM_NONE, "",
+						encrypted, 1, size);
+			l_key_free(pub_key);
+
+			if (result != (ssize_t) size) {
+				l_error("l_key_encrypt fails with %s: %s",
+					cert_name, strerror(-result));
+				return result;
+			}
+
+			result = l_key_decrypt(priv_key, L_KEY_RSA_PKCS1_V1_5,
+						L_CHECKSUM_NONE, encrypted,
+						decrypted, size, size);
+			if (result < 0) {
+				l_error("l_key_decrypt fails with %s: %s",
+					key_name, strerror(-result));
+				return result;
+			}
+
+			if (result != 1 || decrypted[0] != 0) {
+				l_error("Private key %s does not match "
+					"certificate %s", key_name, cert_name);
+				return -EINVAL;
+			}
 		}
 
-		result = l_key_encrypt(pub_key, L_KEY_RSA_PKCS1_V1_5,
-					L_CHECKSUM_NONE, "", encrypted, 1, size);
-		l_key_free(pub_key);
+		return 0;
 
-		if (result != (ssize_t) size) {
-			l_error("l_key_encrypt fails with %s: %s", cert_name,
-				strerror(-result));
-			return result;
-		}
-
-		result = l_key_decrypt(priv_key, L_KEY_RSA_PKCS1_V1_5,
-					L_CHECKSUM_NONE, encrypted, decrypted,
-					size, size);
-		if (result < 0) {
-			l_error("l_key_decrypt fails with %s: %s", key_name,
-				strerror(-result));
-			return result;
-		}
-
-		if (result != 1 || decrypted[0] != 0) {
-			l_error("Private key %s does not match certificate %s",
-				key_name, cert_name);
+	case L_CERT_KEY_ECC:
+		/*
+		 * Verify the private key is an EC key.  A full sign/verify
+		 * round-trip across the software-ECDSA / kernel-verify
+		 * boundary is not straightforward; any mismatch will be
+		 * caught at CertificateVerify during the TLS handshake.
+		 */
+		if (!l_key_get_info(priv_key, L_KEY_ECDSA_X962,
+					L_CHECKSUM_NONE, &size, &is_public) ||
+				is_public) {
+			l_error("%s is not an EC private key", key_name);
 			return -EINVAL;
 		}
 
 		return 0;
+
+	default:
+		l_error("Certificate %s has unknown or unsupported key type",
+			cert_name);
+		return -EINVAL;
 	}
-
-	/*
-	 * Try ECDSA.  Verify the key is an EC private key and that the
-	 * certificate carries an EC public key.  A full sign/verify
-	 * round-trip across the software-ECDSA / kernel-verify boundary
-	 * is not straightforward; the TLS handshake will catch a mismatch
-	 * at CertificateVerify if the key and cert don't correspond.
-	 */
-	if (l_key_get_info(priv_key, L_KEY_ECDSA_X962, L_CHECKSUM_NONE,
-				&size, &is_public) && !is_public) {
-		if (l_cert_get_pubkey_type(cert) != L_CERT_KEY_ECC) {
-			l_error("Certificate %s is not an EC certificate",
-				cert_name);
-			return -EINVAL;
-		}
-
-		return 0;
-	}
-
-	l_error("%s is not a private key or l_key_get_info fails", key_name);
-	return -EINVAL;
 }
 
 static int eap_tls_settings_check(struct l_settings *settings,
