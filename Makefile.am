@@ -134,6 +134,7 @@ ell_sources = ell/private.h \
 			ell/cert-private.h \
 			ell/cert.c \
 			ell/cert-crypto.c \
+			ell/key-private.h \
 			ell/ecc-external.c \
 			ell/ecc-private.h \
 			ell/ecc.c \
