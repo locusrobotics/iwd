@@ -125,6 +125,7 @@ struct netdev {
 	struct owe_sm *owe_sm;
 	struct handshake_state *handshake;
 	uint32_t connect_cmd_id;
+	uint32_t ft_auth_cmd_id;
 	uint32_t disconnect_cmd_id;
 	uint32_t join_adhoc_cmd_id;
 	uint32_t leave_adhoc_cmd_id;
@@ -150,6 +151,7 @@ struct netdev {
 	struct l_timeout *rssi_poll_timeout;
 	uint32_t rssi_poll_cmd_id;
 	uint8_t set_mac_once[6];
+	uint8_t ft_auth_bssid[6];
 
 	struct scan_bss *fw_roam_bss;
 
@@ -184,6 +186,7 @@ struct netdev {
 	bool rekey_offload_support : 1;
 	bool pae_over_nl80211 : 1;
 	bool in_ft : 1;
+	bool ft_auth_pending : 1;
 	bool cur_rssi_low : 1;
 	bool use_4addr : 1;
 	bool ignore_connect_event : 1;
@@ -894,6 +897,7 @@ static void netdev_connect_free(struct netdev *netdev)
 	netdev->result = NETDEV_RESULT_OK;
 	netdev->last_code = 0;
 	netdev->in_ft = false;
+	netdev->ft_auth_pending = false;
 	netdev->in_reassoc = false;
 	netdev->ignore_connect_event = false;
 	netdev->expect_connect_failure = false;
@@ -914,6 +918,11 @@ static void netdev_connect_free(struct netdev *netdev)
 	} else if (netdev->disconnect_cmd_id) {
 		l_genl_family_cancel(nl80211, netdev->disconnect_cmd_id);
 		netdev->disconnect_cmd_id = 0;
+	}
+
+	if (netdev->ft_auth_cmd_id) {
+		l_genl_family_cancel(nl80211, netdev->ft_auth_cmd_id);
+		netdev->ft_auth_cmd_id = 0;
 	}
 
 	if (netdev->get_oci_cmd_id) {
@@ -3089,6 +3098,37 @@ static void netdev_authenticate_event(struct l_genl_msg *msg,
 		return;
 	}
 
+	if (netdev->ft_auth_pending) {
+		if (!l_genl_attr_init(&attr, msg)) {
+			l_error("Could not parse FT authentication event");
+			ft_authenticate_mlme_failed(netdev->index, -EBADMSG);
+			return;
+		}
+
+		while (l_genl_attr_next(&attr, &type, &len, &data)) {
+			if (type == NL80211_ATTR_TIMED_OUT) {
+				iwd_notice(IWD_NOTICE_AUTH_TIMEOUT);
+				ft_authenticate_mlme_failed(netdev->index,
+								-ETIMEDOUT);
+				return;
+			}
+
+			if (type == NL80211_ATTR_FRAME) {
+				frame = data;
+				frame_len = len;
+			}
+		}
+
+		if (!frame) {
+			l_error("FT authentication event has no frame");
+			ft_authenticate_mlme_failed(netdev->index, -EBADMSG);
+			return;
+		}
+
+		__ft_rx_authenticate(netdev->index, frame, frame_len);
+		return;
+	}
+
 	if (netdev->event_filter)
 		netdev->event_filter(netdev, NETDEV_EVENT_AUTHENTICATING,
 					NULL, netdev->user_data);
@@ -3330,6 +3370,103 @@ static struct l_genl_msg *netdev_build_cmd_authenticate(struct netdev *netdev,
 	l_genl_msg_append_attr(msg, NL80211_ATTR_AUTH_TYPE, 4, &auth_type);
 
 	return msg;
+}
+
+void netdev_ft_authenticate_begin(struct netdev *netdev,
+				const struct scan_bss *target_bss,
+				netdev_connect_cb_t cb, void *user_data)
+{
+	memcpy(netdev->ft_auth_bssid, target_bss->addr, ETH_ALEN);
+	netdev->in_ft = true;
+	netdev->ft_auth_pending = true;
+	netdev->connect_cb = cb;
+	netdev->user_data = user_data;
+}
+
+static void netdev_ft_authenticate_cb(struct l_genl_msg *msg, void *user_data)
+{
+	struct netdev *netdev = user_data;
+	int err = l_genl_msg_get_error(msg);
+
+	netdev->ft_auth_cmd_id = 0;
+	if (err < 0 && netdev->ft_auth_pending) {
+		l_error("FT CMD_AUTHENTICATE failed: %s", strerror(-err));
+		ft_authenticate_mlme_failed(netdev->index, err);
+	}
+}
+
+int netdev_ft_authenticate(struct netdev *netdev, uint32_t frequency,
+				const uint8_t *bssid, const uint8_t *ies,
+				size_t ies_len)
+{
+	struct handshake_state *hs = netdev->handshake;
+	struct l_genl_msg *msg;
+	uint32_t auth_type = NL80211_AUTHTYPE_FT;
+
+	msg = l_genl_msg_new_sized(NL80211_CMD_AUTHENTICATE, 512);
+	l_genl_msg_append_attr(msg, NL80211_ATTR_IFINDEX, 4, &netdev->index);
+	l_genl_msg_append_attr(msg, NL80211_ATTR_WIPHY_FREQ, 4, &frequency);
+	l_genl_msg_append_attr(msg, NL80211_ATTR_MAC, ETH_ALEN, bssid);
+	l_genl_msg_append_attr(msg, NL80211_ATTR_SSID, hs->ssid_len, hs->ssid);
+	l_genl_msg_append_attr(msg, NL80211_ATTR_AUTH_TYPE, 4, &auth_type);
+	l_genl_msg_append_attr(msg, NL80211_ATTR_IE, ies_len, ies);
+
+	netdev->ft_auth_cmd_id = l_genl_family_send(nl80211, msg,
+					netdev_ft_authenticate_cb, netdev, NULL);
+	if (!netdev->ft_auth_cmd_id) {
+		l_genl_msg_unref(msg);
+		return -EIO;
+	}
+
+	return 0;
+}
+
+static void netdev_ft_authenticate_disconnect(struct netdev *netdev)
+{
+	struct l_genl_msg *msg = nl80211_build_disconnect(netdev->index,
+						MMPDU_REASON_CODE_UNSPECIFIED);
+
+	netdev->disconnect_cmd_id = l_genl_family_send(nl80211, msg,
+					netdev_connect_failed_cb, netdev, NULL);
+	if (!netdev->disconnect_cmd_id) {
+		l_genl_msg_unref(msg);
+		l_error("Could not send disconnect after FT authentication");
+		netdev_connect_failed(netdev, netdev->result, netdev->last_code);
+	}
+}
+
+static void netdev_ft_authenticate_deauth_cb(struct l_genl_msg *msg,
+							void *user_data)
+{
+	struct netdev *netdev = user_data;
+
+	netdev->disconnect_cmd_id = 0;
+	l_debug("FT cleanup deauthentication result: %d",
+				l_genl_msg_get_error(msg));
+	netdev_ft_authenticate_disconnect(netdev);
+}
+
+void netdev_ft_authenticate_fail(struct netdev *netdev, uint16_t status)
+{
+	struct l_genl_msg *msg;
+
+	netdev->ft_auth_pending = false;
+	if (netdev->ft_auth_cmd_id) {
+		l_genl_family_cancel(nl80211, netdev->ft_auth_cmd_id);
+		netdev->ft_auth_cmd_id = 0;
+	}
+
+	netdev->result = NETDEV_RESULT_AUTHENTICATION_FAILED;
+	netdev->last_code = status;
+	msg = nl80211_build_deauthenticate(netdev->index, netdev->ft_auth_bssid,
+						MMPDU_REASON_CODE_UNSPECIFIED);
+	netdev->disconnect_cmd_id = l_genl_family_send(nl80211, msg,
+				netdev_ft_authenticate_deauth_cb, netdev, NULL);
+	if (!netdev->disconnect_cmd_id) {
+		l_genl_msg_unref(msg);
+		l_error("Could not send FT cleanup deauthentication");
+		netdev_ft_authenticate_disconnect(netdev);
+	}
 }
 
 static void netdev_scan_cb(struct l_genl_msg *msg, void *user_data)
@@ -4624,6 +4761,7 @@ int netdev_ft_reassociate(struct netdev *netdev,
 	netdev->associated = false;
 	netdev->operational = false;
 	netdev->in_ft = true;
+	netdev->ft_auth_pending = false;
 	netdev->event_filter = event_filter;
 	netdev->connect_cb = cb;
 	netdev->user_data = user_data;

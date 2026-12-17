@@ -1121,6 +1121,64 @@ int ft_authenticate_onchannel(uint32_t ifindex, const struct scan_bss *target)
 	return 0;
 }
 
+static bool ft_send_authenticate_mlme(struct wiphy_radio_work_item *work)
+{
+	struct ft_info *info = l_container_of(work, struct ft_info, work);
+	struct netdev *netdev = netdev_find(info->ifindex);
+	struct handshake_state *hs = netdev_get_handshake(netdev);
+	uint8_t ies[256];
+	size_t len;
+	int ret;
+
+	if (!ft_build_authenticate_ies(hs, hs->supplicant_ocvc, info->snonce,
+					ies, &len)) {
+		info->status = -EINVAL;
+		return true;
+	}
+
+	ret = netdev_ft_authenticate(netdev, info->frequency, info->aa,
+					ies, len);
+	if (ret < 0) {
+		l_error("Could not send FT authentication: %s", strerror(-ret));
+		info->status = ret;
+		return true;
+	}
+
+	info->timeout = l_timeout_create_ms(3000, ft_onchannel_timeout,
+						info, NULL);
+	return false;
+}
+
+static const struct wiphy_radio_work_item_ops ft_mlme_ops = {
+	.do_work = ft_send_authenticate_mlme,
+};
+
+int ft_authenticate_mlme(uint32_t ifindex, const struct scan_bss *target)
+{
+	struct netdev *netdev = netdev_find(ifindex);
+	struct ft_info *info = ft_info_new(netdev_get_handshake(netdev), target);
+
+	info->onchannel = true;
+	l_queue_push_tail(info_list, info);
+	wiphy_radio_work_insert(netdev_get_wiphy(netdev), &info->work,
+				WIPHY_WORK_PRIORITY_FT, &ft_mlme_ops);
+	return 0;
+}
+
+void ft_authenticate_mlme_failed(uint32_t ifindex, int error)
+{
+	struct ft_info *info = ft_info_find(ifindex, NULL);
+	struct netdev *netdev = netdev_find(ifindex);
+
+	if (!info || !info->work.id)
+		return;
+
+	info->status = error;
+	l_timeout_remove(info->timeout);
+	info->timeout = NULL;
+	wiphy_radio_work_done(netdev_get_wiphy(netdev), info->work.id);
+}
+
 int ft_handshake_setup(uint32_t ifindex, const uint8_t *target)
 {
 	struct netdev *netdev = netdev_find(ifindex);
@@ -1172,6 +1230,9 @@ static bool remove_ifindex(void *data, void *user_data)
 	if (info->offchannel_id)
 		offchannel_cancel(netdev_get_wdev_id(netdev_find(ifindex)),
 					info->offchannel_id);
+	else if (info->onchannel && info->work.id)
+		wiphy_radio_work_done(netdev_get_wiphy(netdev_find(ifindex)),
+					info->work.id);
 
 	ft_info_destroy(info);
 	return true;

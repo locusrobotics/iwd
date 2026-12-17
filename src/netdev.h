@@ -180,6 +180,13 @@ int netdev_ft_reassociate(struct netdev *netdev,
 				const struct scan_bss *orig_bss,
 				netdev_event_func_t event_filter,
 				netdev_connect_cb_t cb, void *user_data);
+void netdev_ft_authenticate_begin(struct netdev *netdev,
+				const struct scan_bss *target_bss,
+				netdev_connect_cb_t cb, void *user_data);
+int netdev_ft_authenticate(struct netdev *netdev, uint32_t frequency,
+				const uint8_t *bssid, const uint8_t *ies,
+				size_t ies_len);
+void netdev_ft_authenticate_fail(struct netdev *netdev, uint16_t status);
 
 int netdev_preauthenticate(struct netdev *netdev,
 				const struct scan_bss *target_bss,

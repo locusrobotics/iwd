@@ -81,6 +81,7 @@ static bool supports_drop_unsolicited_na;
 static bool supports_ipv4_drop_unicast_in_l2_multicast;
 static bool supports_ipv6_drop_unicast_in_l2_multicast;
 static bool pmksa_disabled;
+static bool ft_use_authenticate;
 static struct watchlist event_watches;
 static uint32_t known_networks_watch;
 static uint32_t allowed_bands;
@@ -148,6 +149,7 @@ struct station {
 	bool autoconnect : 1;
 	bool autoconnect_can_start : 1;
 	bool netconfig_after_roam : 1;
+	bool ft_auth_mlme : 1;
 };
 
 struct anqp_entry {
@@ -1977,10 +1979,11 @@ static void station_roam_state_clear(struct station *station)
 
 	l_queue_clear(station->roam_bss_list, l_free);
 
-	ft_clear_authentications(netdev_get_ifindex(station->netdev));
-
 	if (station->ft_work.id)
 		wiphy_radio_work_done(station->wiphy, station->ft_work.id);
+
+	ft_clear_authentications(netdev_get_ifindex(station->netdev));
+	station->ft_auth_mlme = false;
 }
 
 static void station_reset_connection_state(struct station *station)
@@ -2384,6 +2387,7 @@ static bool netconfig_after_roam(struct station *station)
 static void station_roamed(struct station *station)
 {
 	station->roam_scan_full = false;
+	station->ft_auth_mlme = false;
 
 	/*
 	 * Schedule another roaming attempt in case the signal continues to
@@ -2636,11 +2640,24 @@ static bool station_ft_work_ready(struct wiphy_radio_work_item *item)
 
 	/* Very unlikely, but the BSS could have gone away */
 	bss = network_bss_find_by_addr(station->connected_network, rbss->addr);
+	if (!bss && station->ft_auth_mlme) {
+		l_error("FT target disappeared during authentication");
+		netdev_ft_authenticate_fail(station->netdev,
+					MMPDU_STATUS_CODE_UNSPECIFIED);
+		return true;
+	}
 	if (!bss)
 		goto try_next;
 
 	ret = ft_handshake_setup(netdev_get_ifindex(station->netdev),
 					bss->addr);
+	if (station->ft_auth_mlme && ret) {
+		iwd_notice(IWD_NOTICE_FT_ROAM_FAILED, "status: %d", ret);
+		netdev_ft_authenticate_fail(station->netdev,
+				ret > 0 ? ret : MMPDU_STATUS_CODE_UNSPECIFIED);
+		return true;
+	}
+
 	switch (ret) {
 	case MMPDU_STATUS_CODE_INVALID_PMKID:
 		/*
@@ -2677,6 +2694,13 @@ try_next:
 					station->connected_bss,
 					station_netdev_event,
 					station_reassociate_cb, station);
+		if (ret < 0 && station->ft_auth_mlme) {
+			l_error("Could not send FT reassociation: %s",
+					strerror(-ret));
+			netdev_ft_authenticate_fail(station->netdev,
+					MMPDU_STATUS_CODE_UNSPECIFIED);
+			break;
+		}
 		if (ret < 0)
 			goto disassociate;
 
@@ -2742,6 +2766,17 @@ static bool station_fast_transition(struct station *station,
 	}
 
 	station_debug_event(station, "ft-authenticating");
+
+	if (ft_use_authenticate) {
+		station_debug_event(station, "ft-authenticating-mlme");
+		station->ft_auth_mlme = true;
+		station->preparing_roam = false;
+		station_enter_state(station, STATION_STATE_FT_ROAMING);
+		netdev_ft_authenticate_begin(station->netdev, bss,
+					station_reassociate_cb, station);
+		ft_authenticate_mlme(netdev_get_ifindex(station->netdev), bss);
+		goto done;
+	}
 
 	if (station->connected_bss->frequency == bss->frequency) {
 		ft_authenticate_onchannel(netdev_get_ifindex(station->netdev),
@@ -6069,6 +6104,10 @@ static int station_init(void)
 	if (!l_settings_get_bool(iwd_get_config(), "General", "DisablePMKSA",
 				&pmksa_disabled))
 		pmksa_disabled = false;
+
+	if (!l_settings_get_bool(iwd_get_config(), "General",
+				"FTUseAuthenticate", &ft_use_authenticate))
+		ft_use_authenticate = false;
 
 	if (!netconfig_enabled())
 		l_info("station: Network configuration is disabled.");

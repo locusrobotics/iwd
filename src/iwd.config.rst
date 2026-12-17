@@ -121,6 +121,14 @@ The group ``[General]`` contains general settings.
        of the address are randomized.  The locally-administered bit will be
        set.
 
+   * - FTUseAuthenticate
+     - Values: true, **false**
+
+       Use NL80211_CMD_AUTHENTICATE instead of NL80211_CMD_FRAME for
+       FT-over-air authentication. The kernel disconnects the current access
+       point before authenticating the target, so a failed authentication
+       drops the connection. FT-over-DS is unaffected.
+
    * - RoamThreshold
      - Value: rssi dBm value, from -100 to 1, default: **-70**
 
