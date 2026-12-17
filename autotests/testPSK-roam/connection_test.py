@@ -2,6 +2,7 @@
 
 import unittest
 import sys, os
+import tempfile
 
 sys.path.append('../util')
 import iwd
@@ -13,7 +14,8 @@ from hostapd import HostapdCLI
 import testutil
 
 class Test(unittest.TestCase):
-    def validate_connection(self, wd, over_ds=False, pkt_loss=False):
+    def validate_connection(self, wd, over_ds=False, pkt_loss=False,
+                            managed_auth=False):
         device = wd.list_devices(1)[0]
 
         ordered_network = device.get_ordered_network('TestFT', full_scan=True)
@@ -51,6 +53,9 @@ class Test(unittest.TestCase):
             device.wait_for_event('packet-loss-roam', timeout=60)
         else:
             device.roam(self.bss_hostapd[1].bssid)
+
+        if managed_auth:
+            device.wait_for_event('ft-authenticating-mlme')
 
         # Check that iwd is on BSS 1 once out of roaming state and doesn't
         # go through 'disconnected', 'autoconnect', 'connecting' in between
@@ -93,6 +98,33 @@ class Test(unittest.TestCase):
     def test_ft_psk(self):
         self.validate_connection(self.wd)
 
+    def start_managed_auth(self):
+        self.wd.stop()
+        self.config_dir = tempfile.TemporaryDirectory()
+        with open('main.conf') as source:
+            config = source.read()
+        with open(os.path.join(self.config_dir.name, 'main.conf'), 'w') as dest:
+            dest.write(config + '\nFTUseAuthenticate=true\n')
+        self.wd = IWD(True, iwd_config_dir=self.config_dir.name)
+
+    def test_ft_psk_managed_auth(self):
+        self.start_managed_auth()
+        self.validate_connection(self.wd, managed_auth=True)
+
+    def test_ft_psk_managed_auth_timeout(self):
+        self.start_managed_auth()
+        device = self.wd.list_devices(1)[0]
+        device.autoconnect = False
+        device.get_ordered_network('TestFT', full_scan=True)
+        device.connect_bssid(self.bss_hostapd[0].bssid)
+        self.wd.wait_for_object_condition(device,
+                                         'obj.state == DeviceState.connected')
+        self.rule0.enabled = True
+        device.roam(self.bss_hostapd[1].bssid)
+        device.wait_for_event('ft-authenticating-mlme')
+        self.wd.wait_for_object_condition(device,
+                                      'obj.state == DeviceState.disconnected')
+
     def test_ft_psk_over_ds(self):
         self.bss_hostapd[0].set_value('ft_over_ds', '1')
         self.bss_hostapd[0].reload()
@@ -133,8 +165,11 @@ class Test(unittest.TestCase):
 
         self.wd.stop()
         self.wd = None
+        if self.config_dir:
+            self.config_dir.cleanup()
 
     def setUp(self):
+        self.config_dir = None
         self.wd = IWD(True)
 
     @classmethod

@@ -6067,6 +6067,7 @@ static void netdev_add_station_frame_watches(struct netdev *netdev)
 	static const uint8_t action_qos_map_prefix[] = { 0x01, 0x04 };
 	static const uint8_t auth_sae_prefix[] = { 0x03, 0x00 };
 	uint64_t wdev = netdev->wdev_id;
+	bool ft_use_authenticate = false;
 
 	/* Subscribe to Management -> Action -> RM -> Neighbor Report frames */
 	frame_watch_add(wdev, 0, 0x00d0, action_neighbor_report_prefix,
@@ -6085,9 +6086,14 @@ static void netdev_add_station_frame_watches(struct netdev *netdev)
 			sizeof(action_ft_response_prefix), false,
 			netdev_ft_response_frame_event, netdev, NULL);
 
-	frame_watch_add(wdev, 0, 0x00b0, auth_ft_response_prefix,
-			sizeof(auth_ft_response_prefix), false,
-			netdev_ft_auth_response_frame_event, netdev, NULL);
+	l_settings_get_bool(iwd_get_config(), "General", "FTUseAuthenticate",
+				&ft_use_authenticate);
+	/* Registered authentication frames are consumed before mac80211. */
+	if (!ft_use_authenticate)
+		frame_watch_add(wdev, 0, 0x00b0, auth_ft_response_prefix,
+				sizeof(auth_ft_response_prefix), false,
+				netdev_ft_auth_response_frame_event, netdev,
+				NULL);
 
 	if (wiphy_supports_qos_set_map(netdev->wiphy))
 		frame_watch_add(wdev, 0, 0x00d0, action_qos_map_prefix,
